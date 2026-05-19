@@ -45,6 +45,29 @@ namespace
 	};
 
 	// ----- Table 1: Spherical free-air burst, REFLECTED -----
+	//
+	// KNOWN ISSUE -- numerical instability in R1 Reflected polynomial:
+	//
+	// The coefficients below match Karlos 2016 Table 1, column 2, exactly (verified against the
+	// published PDF). However the degree-13 fit with K1 = -2.1578 (~2x the magnitude of the K1
+	// values in the other three columns) yields a polynomial that diverges catastrophically near
+	// its own upper-Z boundary: at Z = 1.999 (U ~ -1.84) the polynomial Y evaluates to ~-8400,
+	// which after pow(10, Y) underflows to 0.0. The fit appears correct at the data points but
+	// the paper's 5-decimal-place precision is insufficient to keep the alternating-sign
+	// cancellation accurate over the wider U range that K1 = -2.1578 produces.
+	//
+	// Paper-quoted continuity check: b(2.0-, FreeAir, Reflected) = 3.70, b(2.0+) = 3.69. Our R2
+	// Reflected polynomial reproduces 3.69 correctly; only R1 Reflected is broken.
+	//
+	// Test coverage: ExplosionMathLibraryTests.cpp::FRX_Karlos_Boundary_SphericalReflected logs
+	// the R1 output for regression tracking but only asserts on R2.
+	//
+	// TODO (Phase 2): replace with Kingery-Bulmash 1984 reflected polynomials -- KB is the
+	// underlying dataset Karlos was fitting against, and KB's polynomial form has better
+	// numerical conditioning. This is needed for damage-on-target calculations in the bridge /
+	// bunker scenes anyway. Until then, callers who specifically need reflected b for Z < 2.0
+	// should use DecayCoefficientFromImpulse() with a reflected Pso (computed from incident Pso
+	// times a reflection coefficient).
 	constexpr double K0_S_Ref_R1 = -1.19297;
 	constexpr double K1_S_Ref_R1 = -2.1578;
 	constexpr double C_S_Ref_R1[14] = {
