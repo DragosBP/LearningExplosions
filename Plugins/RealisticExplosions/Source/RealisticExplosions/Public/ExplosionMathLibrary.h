@@ -1,0 +1,197 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "ExplosionTypes.h"
+#include "ExplosionMathLibrary.generated.h"
+
+/**
+ * Stateless, deterministic, thread-safe analytical blast formulas.
+ * All functions are pure: same inputs map to same outputs, no globals, no allocation.
+ *
+ * Primary sources:
+ *   - Kinney & Graham, "Explosive Shocks in Air" 2nd ed. (Springer 1985), Ch. 5
+ *   - Karlos, Solomos & Larcher (2016), IntJ Protective Structures 7(3): 409-429
+ *     https://doi.org/10.1177/2041419616659572  (decay coefficient b(Z), Table 1)
+ *   - Kavicky et al. (2020), CBU Int. Conf. Proc. (Kinney-Graham Pso quote, Eq. 2)
+ *   - Rigby, Tyas, Bennett, Clarke, Fay (2014), IntJ Protective Structures 5(1): 1-19
+ *     https://doi.org/10.1260/2041-4196.5.1.1  (cubic + extended-Friedlander negative phase,
+ *     Teich coefficients alpha and C_r-, empirical p_r,min and i_r-)
+ *   - Anderson, J.D. (2003), "Modern Compressible Flow" 3rd ed., McGraw-Hill, Ch. 7
+ *     (Rankine-Hugoniot moving normal shock relations, Eqs. 7.20-7.22)
+ *   - UFC 3-340-02 (Mach reflection ground burst factor)
+ *   - Brode (1959), Phys. of Fluids 2(2): 217 (fireball radius)
+ */
+UCLASS(meta = (BlueprintThreadSafe))
+class REALISTICEXPLOSIONS_API UExplosionMathLibrary : public UBlueprintFunctionLibrary
+{
+	GENERATED_BODY()
+
+public:
+	// ===== Charge mass adjustments =====
+
+	/** Relative effectiveness factor (kg of this explosive times factor = kg of TNT). */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
+			  meta = (DisplayName = "Get Relative Effectiveness (TNT)"))
+	static double GetRelativeEffectiveness(EExplosiveType Type);
+
+	/** Converts a charge mass of arbitrary explosive into kg-TNT. */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
+			  meta = (Keywords = "TNT equivalent mass"))
+	static double TNTEquivalentMass(double ChargeMass_kg, EExplosiveType Type);
+
+	/**
+	 * Quick engineering shortcut for surface bursts: effective W_TNT = 1.8 * W. Source: UFC 3-340-02
+	 * surface-burst Mach reflection factor (the value reflects energy losses to cratering, dust,
+	 * and ground heating; a perfect rigid reflection would give 2.0). Multiply W by this and feed
+	 * the result through the normal free-air Kinney-Graham formulas to approximate ground-burst
+	 * Pso and t+ without separate hemispherical equations.
+	 *
+	 * NOTE: This is an APPROXIMATION. For thesis-grade ground-burst calculations the proper path
+	 * is DecayCoefficient(Z, EBlastGeometry::Surface, ...) which uses the dedicated Karlos Table 2
+	 * hemispherical coefficients. Use GroundReflectedMass for quick demos / Blueprint convenience.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
+			  meta = (DisplayName = "Ground Reflected Equivalent Mass (1.8x shortcut)"))
+	static double GroundReflectedMass(double W_TNT_kg, bool bIsSurfaceBurst);
+
+	/**
+	 * Directional shape factor for non-spherical charges. Returns 1.0 for Sphere (the formulas
+	 * are already correct). For Cylinder / Plate / Shaped, Step 2 also returns 1.0 -- the API is
+	 * scaffolded so callers can pass charge geometry through, but the directional physics is not
+	 * implemented until Phase 4 (parameter inspector step).
+	 *
+	 * Future implementation:
+	 *   Cylinder: Held 1983 empirical fit -- factor depends on angle between AxisDirection and
+	 *             ReceiverDirectionFromCharge, plus L/D aspect ratio.
+	 *   Plate:    aspect-ratio-dependent directional factor; broadside vs edge-on differ by ~3x.
+	 *   Shaped:   jet vs side-blast split (different physics regime; Phase 5 stretch).
+	 *
+	 * Receiver direction is a unit vector from the charge centre toward the point of interest.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
+			  meta = (DisplayName = "Get Charge Shape Factor (Phase 4 stub)"))
+	static double GetChargeShapeFactor(const FChargeGeometry& Geometry, FVector ReceiverDirectionFromCharge);
+
+	// ===== Scaled distance & arrival =====
+
+	/** Hopkinson-Cranz: Z = R / W^(1/3), Z in m/kg^(1/3). */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Scaling",
+			  meta = (DisplayName = "Scaled Distance (Hopkinson-Cranz)"))
+	static double ScaledDistance(double Distance_m, double ChargeMass_kgTNT);
+
+	/** Rankine-Hugoniot weak-shock front velocity. Source: Anderson 2003 Eq. 7.20-7.22. */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave")
+	static double ShockVelocity(double PeakOverpressure_Pa);
+
+	/** Time for the shock front to reach distance R from detonation. */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave")
+	static double ArrivalTime(double Distance_m, double PeakOverpressure_Pa);
+
+	// ===== Peak overpressure & positive-phase parameters =====
+
+	/** Kinney-Graham peak side-on overpressure (Pa). Valid 0.05 <= Z <= 500. */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Peak Overpressure (Kinney-Graham)"))
+	static double PeakOverpressure(double Z);
+
+	/** Positive-phase duration in seconds (Zhou-Wang-Li form, matches Kinney-Graham table within 1%). */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Positive Phase Duration"))
+	static double PositiveDuration(double Z, double ChargeMass_kgTNT);
+
+	/**
+	 * Karlos 2016 decay coefficient b(Z), via the piecewise-polynomial fit in Tables 1 & 2.
+	 * Geometry (FreeAir / Surface) and Target (Incident / Reflected) pick which column is used.
+	 * Defaults to spherical free-air incident wave (the Phase 1 free-air pillar case).
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Decay Coefficient b(Z) (Karlos)", AdvancedDisplay = "Geometry,Target"))
+	static double DecayCoefficient(double Z,
+								   EBlastGeometry Geometry = EBlastGeometry::FreeAir,
+								   EWaveTarget    Target    = EWaveTarget::Incident);
+
+	/**
+	 * Alternative path to b: invert the Karlos Eq. 2 / Rigby Eq. 6 impulse relation iteratively.
+	 *
+	 *     i+ = Pso * T+ * ( b - 1 + exp(-b) ) / b^2
+	 *
+	 * Given any consistent (Pso, T+, i+) triplet, solve for b such that the Friedlander positive
+	 * lobe integrates exactly to the supplied i+. More flexible than the Karlos polynomial fit
+	 * because it works for any source of empirical (Pso, T+, i+) (e.g., Kingery-Bulmash, Sadovsky,
+	 * arena trials). Bisection on b in [0.01, 20]; 30 iterations gives 1e-7 precision.
+	 *
+	 * Returns 0 if the inputs are inconsistent (e.g. i+ exceeds the rectangular bound Pso*T+).
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Decay Coefficient b (Iterative from Impulse)"))
+	static double DecayCoefficientFromImpulse(double Pso_Pa, double PositiveDuration_s, double PositiveImpulse_PaS);
+
+	/** Analytic integral of Friedlander positive phase: i+ = Pso * T+ * (1/b - (1 - exp(-b))/b^2). */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Positive Phase Impulse"))
+	static double PositiveImpulse(double Pso_Pa, double PositiveDuration_s, double b);
+
+	// ===== Empirical negative-phase parameters (Rigby 2014) =====
+
+	/** Empirical peak underpressure |p_r,min|(Z) in Pa. Source: Rigby 2014 Eq. 3 piecewise. */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Peak Underpressure (Rigby)"))
+	static double PeakUnderpressure(double Z);
+
+	/** Empirical negative impulse i_r-(Z, W) in Pa.s. Source: Rigby 2014 Eq. 4 piecewise. */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Negative Phase Impulse (Rigby)"))
+	static double NegativeImpulse(double Z, double ChargeMass_kgTNT);
+
+	/** Negative-phase duration T- in seconds, derived to preserve impulse: T- = 16*i_r- / (9*|p_r,min|). */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Negative Phase Duration"))
+	static double NegativeDuration(double Z, double ChargeMass_kgTNT);
+
+	// ===== Waveform reconstruction =====
+
+	/**
+	 * Modified Friedlander positive phase: P(t) = Pso * (1 - tau) * exp(-b * tau),
+	 * tau = TimeSinceArrival_s / PositiveDuration_s. Returns 0 outside [0, PositiveDuration_s].
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Friedlander Pressure (Positive Phase)"))
+	static double FriedlanderPressure(
+		double TimeSinceArrival_s, double Pso_Pa, double PositiveDuration_s, double b);
+
+	/**
+	 * Cubic negative phase (Granstrom/Rigby Eq. 12). Default model.
+	 * P(s) = -PeakUnderpressure * 6.75 * s * (1-s)^2, s = TimeAfterPositiveEnd / NegativeDuration in [0,1].
+	 * Pair with NegativeDuration() so the lobe integral matches empirical impulse.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Negative Phase Pressure (Cubic)"))
+	static double NegativePhasePressureCubic(
+		double TimeAfterPositiveEnd_s, double PeakUnderpressure_Pa, double NegativeDuration_s);
+
+	/**
+	 * Extended Friedlander (Teich-Gebbeken / Rigby 2014 Eq. 10): single closed-form curve for all t >= 0
+	 * including the suction tail. Uses alpha(Z) (Rigby Eq. 9) for both phases and amplifies the
+	 * t > T+ region by C_r-(Z) (Rigby Eq. 8) to better match empirical peak underpressure.
+	 *
+	 * For 0 <= t <= T+:    P = Pso * (1 - t/T+) * exp(-alpha * t/T+)
+	 * For t > T+:          P = C_r- * Pso * (1 - t/T+) * exp(-alpha * t/T+)   (naturally negative)
+	 *
+	 * Does NOT preserve empirical negative impulse exactly; do not pair with NegativeDuration().
+	 * Natural cutoff is wherever the curve approaches zero (t ~ 4..5 T+).
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Extended Friedlander Pressure (Teich)"))
+	static double ExtendedFriedlanderTeich(
+		double TimeSinceArrival_s, double Pso_Pa, double PositiveDuration_s, double Z);
+
+	// ===== Thermal =====
+
+	/** Brode (1959) fireball radius: Rf ~ 0.28 * W^(1/3) m. */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Thermal",
+			  meta = (DisplayName = "Fireball Radius (Brode)"))
+	static double FireballRadius(double ChargeMass_kgTNT);
+};
