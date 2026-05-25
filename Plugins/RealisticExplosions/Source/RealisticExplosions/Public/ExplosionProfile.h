@@ -1,0 +1,107 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "ExplosionTypes.h"
+#include "ExplosionProfile.generated.h"
+
+/**
+ * Data carrier for one explosion configuration: explosive material, charge mass, physical
+ * geometry, waveform-model choice, and the calibration constant the solver uses to convert
+ * Friedlander overpressure into Chaos field impulses.
+ *
+ * One UDataAsset instance ("DA_TNT_1kg", "DA_C4_2kg", ...) per reusable preset. The Step 5
+ * solver component will take a TObjectPtr<UExplosionProfile> and read these values directly.
+ *
+ * Deliberately omitted (so a single profile is reusable across scenes):
+ *   - EBlastGeometry (FreeAir vs Surface): derived per-detonation by the solver via a
+ *     height-of-burst ray-cast (Phase 1 Step 5+).
+ *   - EWaveTarget (Incident vs Reflected): chosen at the call site based on intent
+ *     (field force on chunks -> Incident; damage on walls -> Reflected).
+ */
+UCLASS(BlueprintType)
+class REALISTICEXPLOSIONS_API UExplosionProfile : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	// ===== Identification (used by the asset browser and the Phase 4 inspector) =====
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Display")
+	FText DisplayName;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Display", meta = (MultiLine = "true"))
+	FText Description;
+
+	// ===== Charge composition =====
+
+	/** Charge mass in kg of the actual explosive material (NOT pre-converted to TNT-equivalent). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Charge", meta = (ClampMin = "0.0", Units = "kg"))
+	double ChargeMass_kg = 1.0;
+
+	/** Which explosive material the charge is made of. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Charge")
+	EExplosiveType ExplosiveType = EExplosiveType::TNT;
+
+	/**
+	 * Used only when ExplosiveType == Custom. For preset materials (TNT, ANFO, C4, etc.) the
+	 * canonical relative-effectiveness factor from UExplosionMathLibrary::GetRelativeEffectiveness()
+	 * is used and this field is ignored.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Charge",
+			  meta = (EditCondition = "ExplosiveType == EExplosiveType::Custom", ClampMin = "0.0"))
+	double CustomRelativeEffectiveness = 1.0;
+
+	/**
+	 * Physical shape of the charge. Step 2 / Step 4 use only Shape == Sphere (the underlying
+	 * formulas assume spherical geometry). Directional models for Cylinder / Plate / Shaped
+	 * are scheduled for Phase 4 -- the fields here are recorded so existing call sites won't
+	 * need API changes when the directional math lands.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Charge")
+	FChargeGeometry Geometry;
+
+	// ===== Wave-model selection =====
+
+	/**
+	 * Which negative-phase model the analytical solver should use.
+	 * Cubic (Granstrom/Rigby Eq. 12) preserves empirical negative impulse exactly.
+	 * ExtendedFriedlanderTeich (Rigby Eq. 10) is the smoother single-curve alternative.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Wave Model")
+	EBlastNegativePhaseModel NegativePhaseModel = EBlastNegativePhaseModel::Cubic;
+
+	// ===== Solver calibration =====
+
+	/**
+	 * Scaling factor that converts Friedlander overpressure (Pa) into the field impulse the
+	 * solver dispatches to Chaos chunks. Has no closed-form derivation -- it absorbs the
+	 * "exposed area / chunk mass" ratio that Chaos's field application doesn't otherwise know
+	 * about.
+	 *
+	 * Calibration protocol (Phase 1 Step 8, once the solver + showcase scene exist):
+	 *   1. Place a reference rigid body (mass 50 kg, side 0.3 m) at 5 m from the detonation point.
+	 *   2. Detonate using this profile.
+	 *   3. Adjust VelocityGain until the observed throw matches Rigby et al. (2014) Table 2
+	 *      at the equivalent scaled distance, within ~20% tolerance.
+	 *   4. Record the calibrated value in the Description field for traceability.
+	 *
+	 * Placeholder default: 1.0e-4 (order-of-magnitude estimate). Tuning expected to land in
+	 * [1e-5, 1e-3] depending on the dispatched field type (LinearImpulse vs LinearVelocity).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration",
+			  meta = (DisplayName = "Velocity Gain (Pa to m/s, calibrated)", ClampMin = "0.0"))
+	double VelocityGain = 1.0e-4;
+
+	// ===== Derived values =====
+
+	/**
+	 * Returns the effective TNT-equivalent mass in kg.
+	 * For preset materials, multiplies ChargeMass_kg by the canonical RE factor.
+	 * For Custom, multiplies by CustomRelativeEffectiveness instead.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Profile")
+	double GetEffectiveTNTMass_kg() const;
+};

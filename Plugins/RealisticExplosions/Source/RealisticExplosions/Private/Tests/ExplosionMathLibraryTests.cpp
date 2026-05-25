@@ -2,6 +2,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "ExplosionMathLibrary.h"
+#include "ExplosionProfile.h"
 #include "ExplosionTypes.h"
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
@@ -529,6 +530,66 @@ bool FRX_FireballRadius_Brode::RunTest(const FString&)
 		UExplosionMathLibrary::FireballRadius(8.0), 0.56, 1e-9);
 	TestNearlyEqual(TEXT("Rf(0 kg) == 0"),
 		UExplosionMathLibrary::FireballRadius(0.0), 0.0, 1e-12);
+	return true;
+}
+
+// ===========================================================================
+// UExplosionProfile (Step 4)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Profile_GetEffectiveTNTMass_Preset,
+	"RealisticExplosions.Profile.GetEffectiveTNTMass_Preset", RX_TEST_FLAGS)
+bool FRX_Profile_GetEffectiveTNTMass_Preset::RunTest(const FString&)
+{
+	// For preset materials, GetEffectiveTNTMass_kg multiplies ChargeMass_kg by the canonical
+	// RE factor from UExplosionMathLibrary -- the CustomRelativeEffectiveness field is ignored.
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	Profile->ChargeMass_kg = 2.0;
+
+	Profile->ExplosiveType = EExplosiveType::TNT;
+	TestNearlyEqual(TEXT("2 kg TNT -> 2.0 kg-TNT"),
+		Profile->GetEffectiveTNTMass_kg(), 2.0, 1e-9);
+
+	Profile->ExplosiveType = EExplosiveType::C4;
+	TestNearlyEqual(TEXT("2 kg C4 -> 2.68 kg-TNT"),
+		Profile->GetEffectiveTNTMass_kg(), 2.68, 1e-9);
+
+	Profile->ExplosiveType = EExplosiveType::ANFO;
+	TestNearlyEqual(TEXT("2 kg ANFO -> 1.48 kg-TNT"),
+		Profile->GetEffectiveTNTMass_kg(), 1.48, 1e-9);
+
+	// Custom field is ignored when ExplosiveType is a preset.
+	Profile->CustomRelativeEffectiveness = 99.0;
+	Profile->ExplosiveType = EExplosiveType::TNT;
+	TestNearlyEqual(TEXT("Custom RE ignored for preset TNT"),
+		Profile->GetEffectiveTNTMass_kg(), 2.0, 1e-9);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Profile_GetEffectiveTNTMass_Custom,
+	"RealisticExplosions.Profile.GetEffectiveTNTMass_Custom", RX_TEST_FLAGS)
+bool FRX_Profile_GetEffectiveTNTMass_Custom::RunTest(const FString&)
+{
+	// When ExplosiveType == Custom, GetEffectiveTNTMass_kg uses CustomRelativeEffectiveness
+	// instead of the canonical RE table.
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	Profile->ExplosiveType = EExplosiveType::Custom;
+	Profile->ChargeMass_kg = 5.0;
+	Profile->CustomRelativeEffectiveness = 1.25;
+	TestNearlyEqual(TEXT("5 kg Custom @ RE=1.25 -> 6.25 kg-TNT"),
+		Profile->GetEffectiveTNTMass_kg(), 6.25, 1e-9);
+
+	// RE = 0 zeroes out the effective mass (defensive but should not happen in practice).
+	Profile->CustomRelativeEffectiveness = 0.0;
+	TestNearlyEqual(TEXT("RE=0 -> 0 kg-TNT"),
+		Profile->GetEffectiveTNTMass_kg(), 0.0, 1e-12);
+
+	// Default profile (no overrides) sanity check.
+	UExplosionProfile* Default = NewObject<UExplosionProfile>();
+	TestNearlyEqual(TEXT("Default profile (1 kg TNT) -> 1.0 kg-TNT"),
+		Default->GetEffectiveTNTMass_kg(), 1.0, 1e-9);
+
 	return true;
 }
 
