@@ -26,7 +26,13 @@ public class RealisticExplosions : ModuleRules
 			new string[]
 			{
 				"Core",
-				// ... add other public dependencies that you statically link with here ...
+				// UExplosionSolverComponent inherits UFieldSystemComponent and dispatches
+				// FFieldSystemCommand to Chaos. See memory: project-realexplosion.
+				"PhysicsCore",
+				"Chaos",
+				"ChaosCore",
+				"ChaosSolverEngine",
+				"FieldSystemEngine",
 			}
 			);
 			

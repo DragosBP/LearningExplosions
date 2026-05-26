@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "ExplosionMathLibrary.h"
 #include "ExplosionProfile.h"
+#include "ExplosionSolverComponent.h"
 #include "ExplosionTypes.h"
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
@@ -534,7 +535,7 @@ bool FRX_FireballRadius_Brode::RunTest(const FString&)
 }
 
 // ===========================================================================
-// UExplosionProfile (Step 4)
+// UExplosionProfile
 // ===========================================================================
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Profile_GetEffectiveTNTMass_Preset,
@@ -590,6 +591,72 @@ bool FRX_Profile_GetEffectiveTNTMass_Custom::RunTest(const FString&)
 	TestNearlyEqual(TEXT("Default profile (1 kg TNT) -> 1.0 kg-TNT"),
 		Default->GetEffectiveTNTMass_kg(), 1.0, 1e-9);
 
+	return true;
+}
+
+// ===========================================================================
+// UExplosionSolverComponent (Step 5)
+// ===========================================================================
+//
+// These tests exercise the solver's state-management API surface only -- not the actual
+// FFieldSystemCommand dispatch into Chaos, which requires a live physics scene and is verified
+// by the manual smoke test (drop epicenter + cubes into a level, hit Play, watch them fly).
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_DetonateActivatesState,
+	"RealisticExplosions.Solver.DetonateActivatesState", RX_TEST_FLAGS)
+bool FRX_Solver_DetonateActivatesState::RunTest(const FString&)
+{
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	Profile->ChargeMass_kg = 1.0;
+	Profile->ExplosiveType = EExplosiveType::TNT;
+
+	UExplosionSolverComponent* Solver = NewObject<UExplosionSolverComponent>();
+	TestFalse(TEXT("Inactive before Detonate"), Solver->IsBlastActive());
+
+	const FVector Loc(100.0, 200.0, 300.0);
+	Solver->Detonate(Profile, Loc, EBlastGeometry::FreeAir);
+
+	TestTrue(TEXT("Active after Detonate"), Solver->IsBlastActive());
+	TestEqual(TEXT("DetonationLocation captured"), Solver->DetonationLocation, Loc);
+	TestNearlyEqual(TEXT("EffectiveCharge captured (1 kg TNT free-air)"),
+		Solver->EffectiveCharge_kgTNT, 1.0, 1e-9);
+	TestTrue(TEXT("ActiveProfile pointer captured"), Solver->ActiveProfile == Profile);
+	TestNearlyEqual(TEXT("SimTime reset to 0"), Solver->SimTime_s, 0.0, 1e-12);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_NullProfileIsNoOp,
+	"RealisticExplosions.Solver.NullProfileIsNoOp", RX_TEST_FLAGS)
+bool FRX_Solver_NullProfileIsNoOp::RunTest(const FString&)
+{
+	UExplosionSolverComponent* Solver = NewObject<UExplosionSolverComponent>();
+
+	// Null profile should be a defensive no-op, not a crash. Expect a warning log line.
+	AddExpectedError(TEXT("Detonate called with null profile"),
+		EAutomationExpectedErrorFlags::Contains, /*ExpectedNumberOfOccurrences=*/ 1);
+	Solver->Detonate(nullptr, FVector::ZeroVector, EBlastGeometry::FreeAir);
+
+	TestFalse(TEXT("Null profile leaves solver inactive"), Solver->IsBlastActive());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_SurfaceBurstAppliesGroundFactor,
+	"RealisticExplosions.Solver.SurfaceBurstAppliesGroundFactor", RX_TEST_FLAGS)
+bool FRX_Solver_SurfaceBurstAppliesGroundFactor::RunTest(const FString&)
+{
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	Profile->ChargeMass_kg = 1.0;
+	Profile->ExplosiveType = EExplosiveType::TNT;
+
+	UExplosionSolverComponent* FreeAir = NewObject<UExplosionSolverComponent>();
+	FreeAir->Detonate(Profile, FVector::ZeroVector, EBlastGeometry::FreeAir);
+	TestNearlyEqual(TEXT("FreeAir charge unchanged"),
+		FreeAir->EffectiveCharge_kgTNT, 1.0, 1e-9);
+
+	UExplosionSolverComponent* Surface = NewObject<UExplosionSolverComponent>();
+	Surface->Detonate(Profile, FVector::ZeroVector, EBlastGeometry::Surface);
+	TestNearlyEqual(TEXT("Surface burst applies UFC 3-340-02 1.8x ground factor"),
+		Surface->EffectiveCharge_kgTNT, 1.8, 1e-9);
 	return true;
 }
 
