@@ -5,6 +5,8 @@
 
 #include "ExplosionMathLibrary.h"
 #include "ExplosionProfile.h"
+#include "Field/BlastFieldNode_Friedlander.h"   // Step 6 -- the proper Pso(R,t) field node
+#include "Field/FieldSystem.h"                  // FFieldSystemCommand, EFieldPhysicsType
 #include "DrawDebugHelpers.h"
 #include "Components/PrimitiveComponent.h"  // AddForce, IsSimulatingPhysics, GetComponentLocation
 #include "Engine/Engine.h"                  // GEngine (on-screen diagnostic messages)
@@ -35,6 +37,15 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		EffectiveCharge_kgTNT = UExplosionMathLibrary::GroundReflectedMass(EffectiveCharge_kgTNT, true);
 	}
 
+	// Lazy-allocate the persistent Friedlander UObject. We reuse this same instance for every
+	// subsequent Detonate; only its UPROPERTYs change per tick, and NewEvaluationGraph() heap-
+	// allocates a fresh native node owned by each transient FFieldSystemCommand. Pattern follows
+	// the engine's own URadialVector usage (FieldSystemObjects.cpp).
+	if (!FriedlanderNode)
+	{
+		FriedlanderNode = NewObject<UBlastFieldNode_Friedlander>(this);
+	}
+
 	bActive = true;
 	SetComponentTickEnabled(true);
 
@@ -61,7 +72,8 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 
 	SimTime_s += DeltaTime;
 
-	DispatchPlaceholderField();
+	DispatchFriedlanderField();         // Path A: proper Pso(R, t) field; drives GCs at Step 8
+	DispatchDirectImpulseToOverlaps();  // Path B: visible-motion fallback for plain rigid bodies (Step 5)
 
 	if (bDrawDebugBlastRadius)
 	{
@@ -93,50 +105,60 @@ double UExplosionSolverComponent::GetCurrentShockRadius_m() const
 	return UExplosionMathLibrary::ShockVelocity(1.0e5) * SimTime_s;
 }
 
-void UExplosionSolverComponent::DispatchPlaceholderField()
+void UExplosionSolverComponent::DispatchFriedlanderField()
+{
+	if (!ActiveProfile || !FriedlanderNode)
+	{
+		return;
+	}
+
+	// Update the persistent UObject's UPROPERTYs in place (no allocation). Step 6 design pattern.
+	FriedlanderNode->DetonationLocation    = DetonationLocation;
+	FriedlanderNode->SimTime_s             = SimTime_s;
+	FriedlanderNode->EffectiveCharge_kgTNT = EffectiveCharge_kgTNT;
+	FriedlanderNode->BurstGeometry         = BurstGeometry;
+	FriedlanderNode->VelocityGain          = ActiveProfile->VelocityGain;
+
+	// Heap-allocate the native graph and hand it off to the field system. The TUniquePtr inside
+	// FFieldSystemCommand takes ownership; we never delete this pointer.
+	TArray<const UFieldNodeBase*> Nodes;
+	FFieldNodeBase* NativeRoot = FriedlanderNode->NewEvaluationGraph(Nodes);
+	if (!NativeRoot)
+	{
+		return;
+	}
+
+	FFieldSystemCommand Command(EFieldPhysicsType::Field_LinearForce, NativeRoot);
+	DispatchFieldCommand(Command, /*IsTransient=*/ true);
+
+	// Step 5/6 diagnostic (keep for now -- removed once the GC test in Step 8 confirms Path A
+	// reliably drives Chaos chunks). Confirms the dispatch chain is firing each tick.
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(/*Key=*/ 1, /*Time=*/ 2.0f, FColor::Yellow,
+			FString::Printf(TEXT("RX Path A (Friedlander): ValidPhys=%d  SimT=%.3f s  W_TNT=%.2f kg"),
+				HasValidPhysicsState() ? 1 : 0, SimTime_s, EffectiveCharge_kgTNT));
+	}
+}
+
+void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 {
 	if (!ActiveProfile)
 	{
 		return;
 	}
 
-	// Linear decay over the active window. Step 6's field node will compute Pso(R, t) per
-	// evaluated sample point, which gives the correct spatial+temporal profile instead of this
-	// space-uniform, linearly-decaying placeholder.
-	const double Falloff = FMath::Clamp(1.0 - (SimTime_s / MaxBlastDuration_s), 0.0, 1.0);
-
-	// Crude scaling: effective charge mass times a representative pressure scale times VelocityGain.
-	// The exact value here is meaningless physically; the goal in Step 5 is just to verify the
-	// dispatch chain works end-to-end and chunks visibly react. Step 8 calibrates VelocityGain.
+	// Step 5's visible-motion fallback. Linear-falloff magnitude in time -- matches what the
+	// engine's ApplyRadialForce previously did. NOT physically correct (no spatial Pso(R) falloff
+	// either); just produces a clean radial push that works on any UPrimitiveComponent with
+	// Simulate Physics ticked. Step 8 (GC pillar) will decide whether to remove this path.
+	const double Falloff   = FMath::Clamp(1.0 - (SimTime_s / MaxBlastDuration_s), 0.0, 1.0);
 	const double Magnitude = EffectiveCharge_kgTNT * 1.0e5 * ActiveProfile->VelocityGain * Falloff;
 	if (Magnitude <= 0.0)
 	{
 		return;
 	}
 
-	// Step 5 diagnostic (remove once the smoke test passes): show on screen whether this field
-	// component is registered with a physics scene (HasValidPhysicsState) and the dispatch magnitude.
-	// If ValidPhysState reads 0, the field never reaches the solver and nothing moves.
-	if (GEngine)
-	{
-		GEngine->AddOnScreenDebugMessage(/*Key=*/ 1, /*Time=*/ 2.0f, FColor::Yellow,
-			FString::Printf(TEXT("RX dispatch: ValidPhysState=%d  Mag=%.0f  Loc=%s"),
-				HasValidPhysicsState() ? 1 : 0, Magnitude, *DetonationLocation.ToString()));
-	}
-
-	// Path A -- Chaos Field System dispatch (Field_LinearForce + FRadialVector). This is the
-	// architecturally correct path and WILL drive Geometry Collection chunks in Step 6+. In the
-	// Step 5 smoke test with plain UStaticMeshComponent rigid bodies the field doesn't visibly
-	// move them despite ValidPhysState=1 (likely a default-filter or solver-routing nuance with
-	// non-GC particles in 5.7). Kept here so the dispatch chain is exercised and so Step 6's
-	// custom Friedlander node has a known dispatch path to replace.
-	ApplyRadialForce(/*Enabled=*/ true, DetonationLocation, static_cast<float>(Magnitude));
-
-	// Path B -- direct AddForce on overlapping simulating primitives. This is the Step 5 smoke
-	// test path that produces visible motion on plain rigid bodies. Step 6's Friedlander field
-	// node subsumes both paths once it computes per-particle Pso(R, t) correctly via the field
-	// system. Until then this gives the user a working visible demo for any physics body, not
-	// just Geometry Collections.
 	UWorld* World = GetWorld();
 	if (!World)
 	{
@@ -148,8 +170,7 @@ void UExplosionSolverComponent::DispatchPlaceholderField()
 
 	// Broadened object-type query: a StaticMeshActor with Simulate Physics often KEEPS its
 	// default ECC_WorldStatic collision object type, so a "dynamic objects only" query would
-	// miss it. We include every common object type and rely on IsSimulatingPhysics() below to
-	// actually gate on "is this body responding to physics".
+	// miss it. We include every common type and rely on IsSimulatingPhysics() below to gate.
 	FCollisionObjectQueryParams ObjQuery;
 	ObjQuery.AddObjectTypesToQuery(ECC_WorldStatic);
 	ObjQuery.AddObjectTypesToQuery(ECC_WorldDynamic);
@@ -184,15 +205,11 @@ void UExplosionSolverComponent::DispatchPlaceholderField()
 		++PushedCount;
 	}
 
-	// Step 5 diagnostic: report how many overlapping components were found and how many of them
-	// were actually pushed (simulating). If "Found N, Pushed 0" with the cube near the epicenter,
-	// IsSimulatingPhysics() returned false -> the cube's "Simulate Physics" setting isn't actually
-	// engaging at runtime.
 	if (GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 4, /*Time=*/ 2.0f, FColor::Orange,
-			FString::Printf(TEXT("RX overlap: Found=%d  Pushed=%d"),
-				Overlaps.Num(), PushedCount));
+			FString::Printf(TEXT("RX Path B (overlap): Found=%d  Pushed=%d  Mag=%.0f"),
+				Overlaps.Num(), PushedCount, Magnitude));
 	}
 }
 

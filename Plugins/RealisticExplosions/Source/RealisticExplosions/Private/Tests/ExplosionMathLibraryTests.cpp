@@ -5,6 +5,8 @@
 #include "ExplosionProfile.h"
 #include "ExplosionSolverComponent.h"
 #include "ExplosionTypes.h"
+#include "Field/BlastFieldNode_Friedlander.h"
+#include "Field/FieldSystem.h"   // FFieldNodeBase::EFieldType
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
 // EngineFilter places them in the "Engine" category of the Session Frontend Automation tab.
@@ -657,6 +659,40 @@ bool FRX_Solver_SurfaceBurstAppliesGroundFactor::RunTest(const FString&)
 	Surface->Detonate(Profile, FVector::ZeroVector, EBlastGeometry::Surface);
 	TestNearlyEqual(TEXT("Surface burst applies UFC 3-340-02 1.8x ground factor"),
 		Surface->EffectiveCharge_kgTNT, 1.8, 1e-9);
+	return true;
+}
+
+// ===========================================================================
+// UBlastFieldNode_Friedlander (Step 6)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FieldNode_NewEvaluationGraphProducesNative,
+	"RealisticExplosions.Field.FriedlanderNode_NewEvaluationGraph", RX_TEST_FLAGS)
+bool FRX_FieldNode_NewEvaluationGraphProducesNative::RunTest(const FString&)
+{
+	// Sanity check: configure the UObject field node, call NewEvaluationGraph, verify the native
+	// pointer is non-null and reports the correct field type (EField_FVector). The native node's
+	// physics formulas are implicitly covered by the Step 3 math library tests; this is just a
+	// wiring check that the UObject -> native bridge constructs and the type tag is correct.
+	UBlastFieldNode_Friedlander* Node = NewObject<UBlastFieldNode_Friedlander>();
+	Node->DetonationLocation     = FVector(0.0, 0.0, 100.0);
+	Node->SimTime_s              = 0.005;
+	Node->EffectiveCharge_kgTNT  = 1.0;
+	Node->BurstGeometry          = EBlastGeometry::FreeAir;
+	Node->VelocityGain           = 1.0e-4;
+
+	TArray<const UFieldNodeBase*> Nodes;
+	FFieldNodeBase* Native = Node->NewEvaluationGraph(Nodes);
+	TestNotNull(TEXT("NewEvaluationGraph returns non-null native node"), Native);
+	if (Native)
+	{
+		TestEqual(TEXT("Native node Type() == EField_FVector"),
+			static_cast<int32>(Native->Type()),
+			static_cast<int32>(FFieldNodeBase::EFieldType::EField_FVector));
+		// We own this pointer here -- in the dispatch path it's transferred to FFieldSystemCommand's
+		// TUniquePtr instead. Manual delete keeps the test hermetic.
+		delete Native;
+	}
 	return true;
 }
 

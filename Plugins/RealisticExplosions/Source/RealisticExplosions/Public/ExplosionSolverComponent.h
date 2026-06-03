@@ -8,13 +8,23 @@
 #include "ExplosionSolverComponent.generated.h"
 
 class UExplosionProfile;
+class UBlastFieldNode_Friedlander;
 
 /**
  * Per-explosion solver. Inherits UFieldSystemComponent so it can call the protected
  * DispatchFieldCommand (see FieldSystemComponent.h:288). On Detonate() it captures the profile
  * state, enables tick, and each tick dispatches a transient FFieldSystemCommand into the Chaos
- * solver. Step 5 uses an FRadialVector placeholder; Step 6 will replace with the custom
- * Friedlander field node that computes Pso(R, t) per evaluated sample point.
+ * solver via the Friedlander field node (Step 6).
+ *
+ * As of Step 6 the tick runs TWO dispatch paths:
+ *   Path A -- Field System: the UBlastFieldNode_Friedlander UObject (held persistently) updates
+ *             its params each tick and produces a fresh native FFieldNode<FVector> that computes
+ *             Pso(R, t) per Chaos sample point. This is the architecturally correct path and
+ *             will drive Geometry Collection chunks at Step 8. Currently invisible on plain
+ *             UStaticMeshComponent rigid bodies in our 5.7 setup.
+ *   Path B -- Direct AddForce on overlapping primitives: keeps Step 5's visible smoke-test path
+ *             alive on plain rigid bodies until Step 8 validates Path A against a GC. Step 8
+ *             can then decide whether to remove Path B or keep it as a non-GC fallback.
  */
 UCLASS(ClassGroup = (RealisticExplosions), meta = (BlueprintSpawnableComponent))
 class REALISTICEXPLOSIONS_API UExplosionSolverComponent : public UFieldSystemComponent
@@ -71,13 +81,29 @@ protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	/**
-	 * Step 5 placeholder: dispatches an FRadialVector native field node with Field_LinearImpulse
-	 * at DetonationLocation. Magnitude scales with EffectiveCharge_kgTNT and decays linearly over
-	 * MaxBlastDuration_s. Step 6 will replace this with the proper Friedlander field node.
+	 * Path A -- builds an FBlastFieldGraph_Friedlander native node from the persistent UObject and
+	 * dispatches it with Field_LinearForce. Computes Pso(R, t) per Chaos sample point. Will drive
+	 * Geometry Collection chunks at Step 8.
 	 */
-	void DispatchPlaceholderField();
+	void DispatchFriedlanderField();
+
+	/**
+	 * Path B -- sphere-overlap query on simulating primitives within SearchRadius_cm, then
+	 * Prim->AddForce(...) on each. Step 5 fallback that produces visible motion on plain rigid
+	 * bodies. Will be re-evaluated at Step 8 once Path A is verified against a GC.
+	 */
+	void DispatchDirectImpulseToOverlaps();
 
 private:
 	UPROPERTY(Transient)
 	bool bActive = false;
+
+	/**
+	 * Persistent UObject that carries Friedlander parameters. Allocated lazily on first Detonate
+	 * and reused across all subsequent ticks/blasts -- the underlying UFieldNodeBase IS a UObject,
+	 * so re-creating it per tick would churn the GC. Each tick we update its UPROPERTYs in place
+	 * and call NewEvaluationGraph() to produce a fresh native graph the FFieldSystemCommand owns.
+	 */
+	UPROPERTY(Transient)
+	TObjectPtr<UBlastFieldNode_Friedlander> FriedlanderNode;
 };
