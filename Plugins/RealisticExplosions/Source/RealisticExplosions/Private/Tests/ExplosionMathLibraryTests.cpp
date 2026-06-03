@@ -6,6 +6,7 @@
 #include "ExplosionSolverComponent.h"
 #include "ExplosionTypes.h"
 #include "Field/BlastFieldNode_Friedlander.h"
+#include "Field/BlastFieldNode_Strain.h"
 #include "Field/FieldSystem.h"   // FFieldNodeBase::EFieldType
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
@@ -691,6 +692,36 @@ bool FRX_FieldNode_NewEvaluationGraphProducesNative::RunTest(const FString&)
 			static_cast<int32>(FFieldNodeBase::EFieldType::EField_FVector));
 		// We own this pointer here -- in the dispatch path it's transferred to FFieldSystemCommand's
 		// TUniquePtr instead. Manual delete keeps the test hermetic.
+		delete Native;
+	}
+	return true;
+}
+
+// ===========================================================================
+// UBlastFieldNode_Strain (Step 7)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FieldNode_StrainNode_NewEvaluationGraph,
+	"RealisticExplosions.Field.StrainNode_NewEvaluationGraph", RX_TEST_FLAGS)
+bool FRX_FieldNode_StrainNode_NewEvaluationGraph::RunTest(const FString&)
+{
+	// Sanity check: configure the UObject strain node, call NewEvaluationGraph, verify the
+	// native pointer is non-null and reports the correct scalar type (EField_Float). Mirrors
+	// the Step 6 Friedlander sanity test but for the scalar companion.
+	UBlastFieldNode_Strain* Node = NewObject<UBlastFieldNode_Strain>();
+	Node->DetonationLocation     = FVector(0.0, 0.0, 100.0);
+	Node->SimTime_s              = 0.005;
+	Node->EffectiveCharge_kgTNT  = 1.0;
+	Node->StrainGain             = 1.0e-2;
+
+	TArray<const UFieldNodeBase*> Nodes;
+	FFieldNodeBase* Native = Node->NewEvaluationGraph(Nodes);
+	TestNotNull(TEXT("Strain NewEvaluationGraph returns non-null native node"), Native);
+	if (Native)
+	{
+		TestEqual(TEXT("Strain native Type() == EField_Float"),
+			static_cast<int32>(Native->Type()),
+			static_cast<int32>(FFieldNodeBase::EFieldType::EField_Float));
 		delete Native;
 	}
 	return true;

@@ -33,6 +33,9 @@ public class RealisticExplosions : ModuleRules
 				"ChaosCore",
 				"ChaosSolverEngine",
 				"FieldSystemEngine",
+				// Step 7: UGeometryCollectionComponent + OnChaosBreakEvent for cluster strain
+				// dispatch + break-event subscription.
+				"GeometryCollectionEngine",
 			}
 			);
 			

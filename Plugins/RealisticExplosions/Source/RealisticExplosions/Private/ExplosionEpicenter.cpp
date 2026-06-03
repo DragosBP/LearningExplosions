@@ -57,17 +57,6 @@ EBlastGeometry AExplosionEpicenter::DetectBurstGeometry() const
 
 void AExplosionEpicenter::Detonate()
 {
-	// Step 5 diagnostic (remove after smoke test passes): confirm the ACTOR's Detonate is the one
-	// being called (vs. the Blueprint accidentally calling the component's 3-arg Detonate).
-	UE_LOG(LogTemp, Warning, TEXT("RX Epicenter::Detonate called. Solver=%s Profile=%s"),
-		Solver ? TEXT("set") : TEXT("NULL"), Profile ? *Profile->GetName() : TEXT("NULL"));
-	if (GEngine)
-	{
-		GEngine->AddOnScreenDebugMessage(/*Key=*/ 3, /*Time=*/ 5.0f, FColor::Cyan,
-			FString::Printf(TEXT("RX Epicenter::Detonate called (Profile=%s)"),
-				Profile ? *Profile->GetName() : TEXT("NULL")));
-	}
-
 	if (!Solver || !Profile)
 	{
 		UE_LOG(LogTemp, Warning,

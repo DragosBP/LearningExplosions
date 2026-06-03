@@ -9,6 +9,9 @@
 
 class UExplosionProfile;
 class UBlastFieldNode_Friedlander;
+class UBlastFieldNode_Strain;
+class UGeometryCollectionComponent;
+struct FChaosBreakEvent;
 
 /**
  * Per-explosion solver. Inherits UFieldSystemComponent so it can call the protected
@@ -88,11 +91,34 @@ protected:
 	void DispatchFriedlanderField();
 
 	/**
+	 * Path A2 (Step 7) -- builds an FBlastFieldGraph_Strain scalar node and dispatches it with
+	 * Field_ExternalClusterStrain. The solver applies MAX(current, dispatched) to each clustered
+	 * particle's external strain; when accumulated strain exceeds the cluster's DamageThreshold,
+	 * Chaos breaks the cluster. Gating by SimTime >= Ta(R) gives "chunks break as wave passes".
+	 */
+	void DispatchStrainField();
+
+	/**
 	 * Path B -- sphere-overlap query on simulating primitives within SearchRadius_cm, then
 	 * Prim->AddForce(...) on each. Step 5 fallback that produces visible motion on plain rigid
 	 * bodies. Will be re-evaluated at Step 8 once Path A is verified against a GC.
 	 */
 	void DispatchDirectImpulseToOverlaps();
+
+	/**
+	 * Step 7 -- 20 m sphere overlap looking for UGeometryCollectionComponent. For each found,
+	 * calls SetNotifyBreaks(true) and binds OnChaosBreakEvent -> HandleGCBreakEvent. Tracks bound
+	 * components in SubscribedGCs to avoid double-binding across multiple detonations.
+	 */
+	void SubscribeToNearbyGCs();
+
+	/**
+	 * Step 7 -- fires when any subscribed Geometry Collection reports a chunk break. Step 7 just
+	 * logs the event payload; Phase 2 will replace this body with a Niagara debris spawn using
+	 * BreakEvent.Location / Velocity / Mass.
+	 */
+	UFUNCTION()
+	void HandleGCBreakEvent(const FChaosBreakEvent& BreakEvent);
 
 private:
 	UPROPERTY(Transient)
@@ -106,4 +132,15 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TObjectPtr<UBlastFieldNode_Friedlander> FriedlanderNode;
+
+	/** Step 7 companion to FriedlanderNode -- same lifetime pattern, scalar strain field instead. */
+	UPROPERTY(Transient)
+	TObjectPtr<UBlastFieldNode_Strain> StrainNode;
+
+	/**
+	 * Step 7 -- GeometryCollection components whose OnChaosBreakEvent we've already bound to.
+	 * Lets SubscribeToNearbyGCs() be idempotent across re-detonations.
+	 */
+	UPROPERTY(Transient)
+	TSet<TObjectPtr<UGeometryCollectionComponent>> SubscribedGCs;
 };

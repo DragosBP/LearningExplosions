@@ -6,12 +6,15 @@
 #include "ExplosionMathLibrary.h"
 #include "ExplosionProfile.h"
 #include "Field/BlastFieldNode_Friedlander.h"   // Step 6 -- the proper Pso(R,t) field node
+#include "Field/BlastFieldNode_Strain.h"        // Step 7 -- scalar strain field for cluster breaking
 #include "Field/FieldSystem.h"                  // FFieldSystemCommand, EFieldPhysicsType
 #include "DrawDebugHelpers.h"
 #include "Components/PrimitiveComponent.h"  // AddForce, IsSimulatingPhysics, GetComponentLocation
 #include "Engine/Engine.h"                  // GEngine (on-screen diagnostic messages)
 #include "Engine/OverlapResult.h"           // full FOverlapResult definition (forward-declared in WorldCollision.h)
 #include "Engine/World.h"                   // GetWorld(), OverlapMultiByObjectType
+#include "GeometryCollection/GeometryCollectionComponent.h"  // Step 7 -- SetNotifyBreaks + OnChaosBreakEvent
+#include "Physics/Experimental/ChaosEventType.h"             // Step 7 -- FChaosBreakEvent payload
 
 UExplosionSolverComponent::UExplosionSolverComponent()
 {
@@ -45,21 +48,18 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	{
 		FriedlanderNode = NewObject<UBlastFieldNode_Friedlander>(this);
 	}
+	// Step 7 -- same lazy-allocate pattern for the strain field companion.
+	if (!StrainNode)
+	{
+		StrainNode = NewObject<UBlastFieldNode_Strain>(this);
+	}
+
+	// Step 7 -- bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
+	// fire HandleGCBreakEvent. Idempotent: skips any GC we've already bound to.
+	SubscribeToNearbyGCs();
 
 	bActive = true;
 	SetComponentTickEnabled(true);
-
-	// Step 5 diagnostic (remove after smoke test passes): confirm Detonate actually fired and
-	// captured sane state. Logs to Output Log AND on screen.
-	UE_LOG(LogTemp, Warning,
-		TEXT("RX Solver::Detonate fired -- EffectiveCharge=%.2f kgTNT, Loc=%s, ValidPhysState=%d"),
-		EffectiveCharge_kgTNT, *DetonationLocation.ToString(), HasValidPhysicsState() ? 1 : 0);
-	if (GEngine)
-	{
-		GEngine->AddOnScreenDebugMessage(/*Key=*/ 2, /*Time=*/ 5.0f, FColor::Green,
-			FString::Printf(TEXT("RX Solver::Detonate fired (charge=%.2f kgTNT, validPhys=%d)"),
-				EffectiveCharge_kgTNT, HasValidPhysicsState() ? 1 : 0));
-	}
 }
 
 void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -72,8 +72,9 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 
 	SimTime_s += DeltaTime;
 
-	DispatchFriedlanderField();         // Path A: proper Pso(R, t) field; drives GCs at Step 8
-	DispatchDirectImpulseToOverlaps();  // Path B: visible-motion fallback for plain rigid bodies (Step 5)
+	DispatchFriedlanderField();         // Path A:  proper Pso(R, t) force; drives GCs at Step 8
+	DispatchStrainField();              // Path A2: scalar strain; breaks GC clusters as wave passes (Step 7)
+	DispatchDirectImpulseToOverlaps();  // Path B:  visible-motion fallback for plain rigid bodies (Step 5)
 
 	if (bDrawDebugBlastRadius)
 	{
@@ -210,6 +211,98 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 4, /*Time=*/ 2.0f, FColor::Orange,
 			FString::Printf(TEXT("RX Path B (overlap): Found=%d  Pushed=%d  Mag=%.0f"),
 				Overlaps.Num(), PushedCount, Magnitude));
+	}
+}
+
+void UExplosionSolverComponent::DispatchStrainField()
+{
+	if (!ActiveProfile || !StrainNode)
+	{
+		return;
+	}
+
+	// Update the persistent strain UObject's UPROPERTYs in place. Same pattern as Friedlander.
+	StrainNode->DetonationLocation    = DetonationLocation;
+	StrainNode->SimTime_s             = SimTime_s;
+	StrainNode->EffectiveCharge_kgTNT = EffectiveCharge_kgTNT;
+	StrainNode->StrainGain            = ActiveProfile->StrainGain;
+
+	TArray<const UFieldNodeBase*> Nodes;
+	FFieldNodeBase* NativeRoot = StrainNode->NewEvaluationGraph(Nodes);
+	if (!NativeRoot)
+	{
+		return;
+	}
+
+	// Field_ExternalClusterStrain: solver applies MAX(current, dispatched) to each clustered
+	// particle's external strain. Chunks break when accumulated strain > DamageThreshold.
+	FFieldSystemCommand Command(EFieldPhysicsType::Field_ExternalClusterStrain, NativeRoot);
+	DispatchFieldCommand(Command, /*IsTransient=*/ true);
+}
+
+void UExplosionSolverComponent::SubscribeToNearbyGCs()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 20 m search radius -- generous enough to catch any GC that could plausibly be affected by
+	// this blast. Far-away GCs simply won't have the wave reach them, so binding them is harmless.
+	constexpr float SearchRadius_cm = 2000.0f;
+	TArray<FOverlapResult> Overlaps;
+
+	FCollisionObjectQueryParams ObjQuery;
+	ObjQuery.AddObjectTypesToQuery(ECC_WorldStatic);
+	ObjQuery.AddObjectTypesToQuery(ECC_WorldDynamic);
+	ObjQuery.AddObjectTypesToQuery(ECC_PhysicsBody);
+	ObjQuery.AddObjectTypesToQuery(ECC_Destructible);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(RX_GCSearch), /*bTraceComplex=*/ false, GetOwner());
+	World->OverlapMultiByObjectType(Overlaps, DetonationLocation, FQuat::Identity,
+		ObjQuery, FCollisionShape::MakeSphere(SearchRadius_cm), Params);
+
+	int32 NewlySubscribed = 0;
+	for (const FOverlapResult& Overlap : Overlaps)
+	{
+		UGeometryCollectionComponent* GC = Cast<UGeometryCollectionComponent>(Overlap.GetComponent());
+		if (!GC || SubscribedGCs.Contains(GC))
+		{
+			continue;
+		}
+
+		GC->SetNotifyBreaks(true);
+		GC->OnChaosBreakEvent.AddDynamic(this, &UExplosionSolverComponent::HandleGCBreakEvent);
+		SubscribedGCs.Add(GC);
+		++NewlySubscribed;
+	}
+
+	if (NewlySubscribed > 0 && GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(/*Key=*/ 5, /*Time=*/ 5.0f, FColor::Magenta,
+			FString::Printf(TEXT("RX subscribed to %d new GeometryCollection(s); total=%d"),
+				NewlySubscribed, SubscribedGCs.Num()));
+	}
+}
+
+void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& BreakEvent)
+{
+	// Step 7 -- just log the event for now. Phase 2 will spawn a Niagara debris emitter here at
+	// BreakEvent.Location, parameterized by BreakEvent.Velocity / Mass for visual heft.
+	UE_LOG(LogTemp, Log,
+		TEXT("RX break: bone %d at %s vel %s mass %.2f kg (fromCrumble=%d)"),
+		BreakEvent.Index,
+		*BreakEvent.Location.ToString(),
+		*BreakEvent.Velocity.ToString(),
+		BreakEvent.Mass,
+		BreakEvent.bFromCrumble ? 1 : 0);
+
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(/*Key=*/ -1, /*Time=*/ 3.0f, FColor::Purple,
+			FString::Printf(TEXT("RX BREAK: bone %d  mass=%.1f kg  |v|=%.1f cm/s"),
+				BreakEvent.Index, BreakEvent.Mass, BreakEvent.Velocity.Size()));
 	}
 }
 
