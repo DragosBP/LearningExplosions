@@ -28,7 +28,11 @@ namespace
 		{
 		}
 
-		// Physics thread. Pure functions on UExplosionMathLibrary statics only; no UObject access.
+		// DEAD CODE as of Step 8c (2026-06-05). Kept for thesis traceability and in case a future
+		// UE patch fixes Field_ExternalClusterStrain dispatch on Linux Chaos. See
+		// [[project-field-strain-dispatch-dead-end]] in the project memory for the full finding.
+		// The runtime break trigger is now UExplosionSolverComponent::DispatchStrainField's
+		// direct CrumbleActiveClusters call, timed by the same Ta(R, Pso) arrival logic.
 		virtual void Evaluate(FFieldContext& Context, TFieldArrayView<float>& Results) const override
 		{
 			const int32 NumSamples = Context.SampleIndices.Num();
@@ -47,9 +51,6 @@ namespace
 				const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 				const double Ta  = UExplosionMathLibrary::ArrivalTime(R_m, Pso);
 
-				// MAX semantics in the solver: once the wave arrives, strain pops to Pso*StrainGain
-				// and stays. Chunks within blast reach break within ~1 tick of arrival; chunks far
-				// away never accumulate enough strain (Pso decays with R) and remain intact.
 				if (SimTime_s < Ta)
 				{
 					Results[Idx.Result] = 0.f;

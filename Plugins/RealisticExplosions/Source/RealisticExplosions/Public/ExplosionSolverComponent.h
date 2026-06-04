@@ -143,4 +143,12 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TSet<TObjectPtr<UGeometryCollectionComponent>> SubscribedGCs;
+
+	/**
+	 * Step 8c -- GCs we've already called CrumbleActiveClusters on this detonation. Wave-timed
+	 * dispatch in DispatchStrainField uses this to ensure each GC crumbles EXACTLY ONCE at its
+	 * Friedlander arrival time Ta(R, Pso), not every tick afterwards. Reset at each new Detonate.
+	 */
+	UPROPERTY(Transient)
+	TSet<TObjectPtr<UGeometryCollectionComponent>> CrumbledGCs;
 };

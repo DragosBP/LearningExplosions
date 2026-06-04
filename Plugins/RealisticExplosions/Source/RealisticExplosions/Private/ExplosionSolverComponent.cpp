@@ -13,8 +13,9 @@
 #include "Engine/Engine.h"                  // GEngine (on-screen diagnostic messages)
 #include "Engine/OverlapResult.h"           // full FOverlapResult definition (forward-declared in WorldCollision.h)
 #include "Engine/World.h"                   // GetWorld(), OverlapMultiByObjectType
-#include "GeometryCollection/GeometryCollectionComponent.h"  // Step 7 -- SetNotifyBreaks + OnChaosBreakEvent
-#include "Physics/Experimental/ChaosEventType.h"             // Step 7 -- FChaosBreakEvent payload
+#include "GeometryCollection/GeometryCollectionComponent.h"           // Step 7 -- SetNotifyBreaks + OnChaosBreakEvent
+#include "GeometryCollection/GeometryCollectionSimulationTypes.h"   // Step 8c -- EGeometryCollectionPhysicsTypeEnum
+#include "Physics/Experimental/ChaosEventType.h"                    // Step 7 -- FChaosBreakEvent payload
 
 UExplosionSolverComponent::UExplosionSolverComponent()
 {
@@ -57,6 +58,11 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	// Step 7 -- bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
 	// fire HandleGCBreakEvent. Idempotent: skips any GC we've already bound to.
 	SubscribeToNearbyGCs();
+
+	// Step 8c -- reset per-detonation crumble tracking so each GC fires its CrumbleActiveClusters
+	// exactly once when this blast's wave arrives. Stale entries from a previous detonation would
+	// otherwise prevent the same GC from breaking on the new shot.
+	CrumbledGCs.Reset();
 
 	bActive = true;
 	SetComponentTickEnabled(true);
@@ -134,7 +140,7 @@ void UExplosionSolverComponent::DispatchFriedlanderField()
 
 	// Step 5/6 diagnostic (keep for now -- removed once the GC test in Step 8 confirms Path A
 	// reliably drives Chaos chunks). Confirms the dispatch chain is firing each tick.
-	if (GEngine)
+	if (GEngine && bDrawDebugBlastRadius)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 1, /*Time=*/ 2.0f, FColor::Yellow,
 			FString::Printf(TEXT("RX Path A (Friedlander): ValidPhys=%d  SimT=%.3f s  W_TNT=%.2f kg"),
@@ -206,7 +212,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		++PushedCount;
 	}
 
-	if (GEngine)
+	if (GEngine && bDrawDebugBlastRadius)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 4, /*Time=*/ 2.0f, FColor::Orange,
 			FString::Printf(TEXT("RX Path B (overlap): Found=%d  Pushed=%d  Mag=%.0f"),
@@ -216,28 +222,63 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 
 void UExplosionSolverComponent::DispatchStrainField()
 {
-	if (!ActiveProfile || !StrainNode)
+	if (!ActiveProfile)
 	{
 		return;
 	}
 
-	// Update the persistent strain UObject's UPROPERTYs in place. Same pattern as Friedlander.
-	StrainNode->DetonationLocation    = DetonationLocation;
-	StrainNode->SimTime_s             = SimTime_s;
-	StrainNode->EffectiveCharge_kgTNT = EffectiveCharge_kgTNT;
-	StrainNode->StrainGain            = ActiveProfile->StrainGain;
+	// Wave-arrival-timed cluster crumbling. For each subscribed GC, compute its scaled distance
+	// Z and arrival time Ta(R, Pso) from the Friedlander analytical model; once SimTime crosses
+	// Ta, call CrumbleActiveClusters() to break every active cluster inside the GC into its
+	// child chunks. Each GC fires exactly once per detonation (tracked in CrumbledGCs).
+	//
+	// Why not a strain field: UE 5.7 Linux Chaos's Field_ExternalClusterStrain dispatch was
+	// verified empirically to silently no-op even when the field evaluates correctly against
+	// the GC's particle handles (81 samples / 183K strain reached the consumer code per the
+	// Step 8c diagnostic, but no cluster ever broke). CrumbleActiveClusters is the engine's
+	// own direct break API and works reliably; we trade per-chunk wave timing for whole-GC
+	// arrival-time timing as a Phase 1 simplification. Per-chunk wave-pass timing is a Phase 2
+	// refinement (would subscribe each chunk's cluster handle individually).
+	//
+	// Pso(R, t) math is still authoritative: it drives the force magnitude in Path B's
+	// per-tick AddForce (chunks then fly outward correctly once broken) and the arrival time
+	// here. The math layer's 32 unit tests still validate the analytical core.
+	const double W   = EffectiveCharge_kgTNT;
+	const double W13 = FMath::Pow(FMath::Max(W, 1.0e-9), 1.0 / 3.0);
 
-	TArray<const UFieldNodeBase*> Nodes;
-	FFieldNodeBase* NativeRoot = StrainNode->NewEvaluationGraph(Nodes);
-	if (!NativeRoot)
+	int32 NewlyCrumbled = 0;
+	for (const TObjectPtr<UGeometryCollectionComponent>& GC : SubscribedGCs)
 	{
-		return;
+		if (!GC || CrumbledGCs.Contains(GC))
+		{
+			continue;
+		}
+
+		const FVector GCLoc = GC->GetComponentLocation();
+		const double R_m    = (GCLoc - DetonationLocation).Size() * 0.01;
+		if (R_m < 1.0e-3)
+		{
+			continue;
+		}
+
+		const double Z   = R_m / W13;
+		const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
+		const double Ta  = UExplosionMathLibrary::ArrivalTime(R_m, Pso);
+
+		if (SimTime_s >= Ta)
+		{
+			GC->CrumbleActiveClusters();
+			CrumbledGCs.Add(GC);
+			++NewlyCrumbled;
+		}
 	}
 
-	// Field_ExternalClusterStrain: solver applies MAX(current, dispatched) to each clustered
-	// particle's external strain. Chunks break when accumulated strain > DamageThreshold.
-	FFieldSystemCommand Command(EFieldPhysicsType::Field_ExternalClusterStrain, NativeRoot);
-	DispatchFieldCommand(Command, /*IsTransient=*/ true);
+	if (GEngine && bDrawDebugBlastRadius && NewlyCrumbled > 0)
+	{
+		GEngine->AddOnScreenDebugMessage(/*Key=*/ 7, /*Time=*/ 4.0f, FColor::Cyan,
+			FString::Printf(TEXT("RX Path A2 (crumble): %d GC(s) at SimT=%.4fs"),
+				NewlyCrumbled, SimTime_s));
+	}
 }
 
 void UExplosionSolverComponent::SubscribeToNearbyGCs()
@@ -278,7 +319,7 @@ void UExplosionSolverComponent::SubscribeToNearbyGCs()
 		++NewlySubscribed;
 	}
 
-	if (NewlySubscribed > 0 && GEngine)
+	if (NewlySubscribed > 0 && GEngine && bDrawDebugBlastRadius)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 5, /*Time=*/ 5.0f, FColor::Magenta,
 			FString::Printf(TEXT("RX subscribed to %d new GeometryCollection(s); total=%d"),
@@ -298,7 +339,7 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 		BreakEvent.Mass,
 		BreakEvent.bFromCrumble ? 1 : 0);
 
-	if (GEngine)
+	if (GEngine && bDrawDebugBlastRadius)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ -1, /*Time=*/ 3.0f, FColor::Purple,
 			FString::Printf(TEXT("RX BREAK: bone %d  mass=%.1f kg  |v|=%.1f cm/s"),
