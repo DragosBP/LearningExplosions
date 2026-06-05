@@ -119,6 +119,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
 	TSoftObjectPtr<UNiagaraSystem> DebrisSystem;
 
+	/**
+	 * Shockwave shell Niagara system (Phase 2 Step 3). Spawned once per detonation, held, and
+	 * driven each tick via User.Radius_cm (the integrated Rankine-Hugoniot shock-front radius)
+	 * and User.Intensity (overpressure ratio Pso/P0). Optional: if unset, no shell (graceful).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
+	TSoftObjectPtr<UNiagaraSystem> ShockwaveSystem;
+
+	/**
+	 * Fireball Niagara system (Phase 2 Step 4). Spawned once at the epicenter on Detonate; its
+	 * sphere radius is set ONCE via User.Radius_cm = FireballRadius(W)*100 (Brode 1959). The
+	 * flash + fade is the system's own animation. Optional: if unset, no fireball.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
+	TSoftObjectPtr<UNiagaraSystem> FireballSystem;
+
+	/**
+	 * Rising dust mushroom column (Phase 2 Step 4). Spawned once at the epicenter, fire-and-forget
+	 * (self-contained; no parameters). Optional: if unset, no dust column.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
+	TSoftObjectPtr<UNiagaraSystem> DustSystem;
+
 	// ===== Derived values =====
 
 	/**

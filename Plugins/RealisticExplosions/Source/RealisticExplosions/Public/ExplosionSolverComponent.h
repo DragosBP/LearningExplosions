@@ -11,6 +11,7 @@ class UExplosionProfile;
 class UBlastFieldNode_Friedlander;
 class UBlastFieldNode_Strain;
 class UGeometryCollectionComponent;
+class UNiagaraComponent;
 struct FChaosBreakEvent;
 
 /**
@@ -80,6 +81,14 @@ public:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Solver State", Transient)
 	double SimTime_s = 0.0;
 
+	/**
+	 * Phase 2 Step 3 -- integrated Rankine-Hugoniot shock-front radius (meters). Advances each
+	 * tick at ShockVelocity(PeakOverpressure(Z(R))), so the front decelerates as it expands.
+	 * Drives the NS_Shockwave shell (User.Radius_cm) and the debug sphere.
+	 */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Solver State", Transient)
+	double ShockFrontRadius_m = 0.0;
+
 protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
@@ -136,6 +145,14 @@ private:
 	/** Step 7 companion to FriedlanderNode -- same lifetime pattern, scalar strain field instead. */
 	UPROPERTY(Transient)
 	TObjectPtr<UBlastFieldNode_Strain> StrainNode;
+
+	/**
+	 * Phase 2 Step 3 -- the spawned shockwave shell Niagara component, held (bAutoDestroy=false)
+	 * so we can push User.Radius_cm / User.Intensity each tick. Re-spawned per Detonate and
+	 * Deactivate()d at blast end. Null when the profile has no ShockwaveSystem.
+	 */
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraComponent> ActiveShockwave;
 
 	/**
 	 * Step 7 -- GeometryCollection components whose OnChaosBreakEvent we've already bound to.

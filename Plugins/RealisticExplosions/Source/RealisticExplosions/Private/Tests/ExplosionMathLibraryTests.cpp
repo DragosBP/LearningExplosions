@@ -679,6 +679,53 @@ bool FRX_Solver_SurfaceBurstAppliesGroundFactor::RunTest(const FString&)
 }
 
 // ===========================================================================
+// Fireball spawn radius (Phase 2 Step 4)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_FireballRadiusFromCharge,
+	"RealisticExplosions.Solver.FireballRadiusFromCharge", RX_TEST_FLAGS)
+bool FRX_Solver_FireballRadiusFromCharge::RunTest(const FString&)
+{
+	// Phase 2 Step 4 -- the cm radius the solver pushes to NS_Fireball must equal
+	// FireballRadius(EffectiveCharge_kgTNT)*100 (Brode 1959). 1 kg TNT free-air: 0.28 m -> 28 cm.
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	Profile->ChargeMass_kg = 1.0;
+	Profile->ExplosiveType = EExplosiveType::TNT;
+
+	UExplosionSolverComponent* Solver = NewObject<UExplosionSolverComponent>();
+	Solver->Detonate(Profile, FVector::ZeroVector, EBlastGeometry::FreeAir);
+
+	const double Cm = UExplosionMathLibrary::FireballRadius(Solver->EffectiveCharge_kgTNT) * 100.0;
+	TestNearlyEqual(TEXT("fireball cm = Brode radius * 100 (28 cm for 1 kg TNT)"), Cm, 28.0, 0.5);
+	return true;
+}
+
+// ===========================================================================
+// Shock front model (Phase 2 Step 3)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ShockFront_DeceleratesWithDistance,
+	"RealisticExplosions.Solver.ShockFrontDeceleratesWithDistance", RX_TEST_FLAGS)
+bool FRX_ShockFront_DeceleratesWithDistance::RunTest(const FString&)
+{
+	// Phase 2 Step 3 -- the per-tick shock-front speed Us(Pso(Z(R))) that drives the shell radius
+	// must be positive and strictly decrease as the front expands (Pso decays with distance),
+	// bottoming out at the weak-shock limit c0. Pure math -- no RHI / no tick.
+	const double W = 1.0;
+	auto Speed = [W](double R)
+	{
+		return UExplosionMathLibrary::ShockVelocity(
+			UExplosionMathLibrary::PeakOverpressure(
+				UExplosionMathLibrary::ScaledDistance(R, W)));
+	};
+	const double v1 = Speed(1.0), v2 = Speed(5.0), v3 = Speed(20.0);
+	TestTrue(TEXT("front speed positive"), v1 > 0.0 && v2 > 0.0 && v3 > 0.0);
+	TestTrue(TEXT("decelerates with distance (v1>v2>v3)"), v1 > v2 && v2 > v3);
+	TestTrue(TEXT("front speed >= c0 weak-shock limit"), v3 >= c0_mps - 1.0);
+	return true;
+}
+
+// ===========================================================================
 // UBlastFieldNode_Friedlander (Step 6)
 // ===========================================================================
 

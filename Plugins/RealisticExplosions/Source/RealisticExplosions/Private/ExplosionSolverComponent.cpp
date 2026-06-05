@@ -67,6 +67,47 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	// otherwise prevent the same GC from breaking on the new shot.
 	CrumbledGCs.Reset();
 
+	// Phase 2 Step 3 -- start the shock front at the fireball surface (Brode 1959) so the wave
+	// detaches from a physical radius rather than a singular Z=0, then (re)spawn the held shell.
+	// The front is integrated each tick in TickComponent; the shell reads it via User.Radius_cm.
+	ShockFrontRadius_m = UExplosionMathLibrary::FireballRadius(EffectiveCharge_kgTNT);
+	if (ActiveShockwave)
+	{
+		ActiveShockwave->DestroyComponent();
+		ActiveShockwave = nullptr;
+	}
+	if (!ActiveProfile->ShockwaveSystem.IsNull())
+	{
+		if (UNiagaraSystem* ShockFX = ActiveProfile->ShockwaveSystem.LoadSynchronous())
+		{
+			ActiveShockwave = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+				this, ShockFX, DetonationLocation, FRotator::ZeroRotator, FVector(1.0),
+				/*bAutoDestroy=*/ false, /*bAutoActivate=*/ true);
+		}
+	}
+
+	// Phase 2 Step 4 -- one-shot fireball (Brode radius) + rising dust column at the epicenter.
+	// Fire-and-forget (bAutoDestroy defaults true); the fireball's sphere radius is set once.
+	const double FireballR_cm = UExplosionMathLibrary::FireballRadius(EffectiveCharge_kgTNT) * 100.0;
+	if (!ActiveProfile->FireballSystem.IsNull())
+	{
+		if (UNiagaraSystem* FireFX = ActiveProfile->FireballSystem.LoadSynchronous())
+		{
+			if (UNiagaraComponent* Fireball = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+					this, FireFX, DetonationLocation))
+			{
+				Fireball->SetVariableFloat(TEXT("Radius_cm"), static_cast<float>(FireballR_cm));
+			}
+		}
+	}
+	if (!ActiveProfile->DustSystem.IsNull())
+	{
+		if (UNiagaraSystem* DustFX = ActiveProfile->DustSystem.LoadSynchronous())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, DustFX, DetonationLocation);
+		}
+	}
+
 	bActive = true;
 	SetComponentTickEnabled(true);
 }
@@ -80,6 +121,23 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	}
 
 	SimTime_s += DeltaTime;
+
+	// Phase 2 Step 3 -- advance the shock front. Rankine-Hugoniot: the front travels at
+	// Us(Pso(Z(R))), and Pso decays with distance, so the front decelerates as it expands.
+	// Drive the held shell's User params from the integrated radius + overpressure ratio.
+	{
+		const double Z_front   = UExplosionMathLibrary::ScaledDistance(ShockFrontRadius_m, EffectiveCharge_kgTNT);
+		const double Pso_front = UExplosionMathLibrary::PeakOverpressure(Z_front);
+		ShockFrontRadius_m += UExplosionMathLibrary::ShockVelocity(Pso_front) * DeltaTime;
+
+		if (ActiveShockwave)
+		{
+			const double Intensity = FMath::Clamp(
+				Pso_front / UE::RealisticExplosions::Atmosphere::P0_Pa, 0.0, 1.0);
+			ActiveShockwave->SetVariableFloat(TEXT("Radius_cm"), static_cast<float>(ShockFrontRadius_m * 100.0));
+			ActiveShockwave->SetVariableFloat(TEXT("Intensity"), static_cast<float>(Intensity));
+		}
+	}
 
 	DispatchFriedlanderField();         // Path A:  proper Pso(R, t) force; drives GCs at Step 8
 	DispatchStrainField();              // Path A2: scalar strain; breaks GC clusters as wave passes (Step 7)
@@ -100,19 +158,19 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	{
 		bActive = false;
 		SetComponentTickEnabled(false);
+		// Phase 2 Step 3 -- stop the shell emitting; it fades out per its own age curve.
+		if (ActiveShockwave)
+		{
+			ActiveShockwave->Deactivate();
+		}
 	}
 }
 
 double UExplosionSolverComponent::GetCurrentShockRadius_m() const
 {
-	if (!bActive)
-	{
-		return 0.0;
-	}
-	// Crude placeholder: front travels at the shock velocity for a representative Pso of 100 kPa.
-	// Step 6 will replace this with the proper Rankine-Hugoniot Us(Pso) integrated over SimTime,
-	// because Pso itself decays with R as the wave propagates.
-	return UExplosionMathLibrary::ShockVelocity(1.0e5) * SimTime_s;
+	// Phase 2 Step 3 -- the real integrated Rankine-Hugoniot front (advanced in TickComponent).
+	// Debug sphere and the NS_Shockwave shell now share this exact radius.
+	return bActive ? ShockFrontRadius_m : 0.0;
 }
 
 void UExplosionSolverComponent::DispatchFriedlanderField()
