@@ -19,6 +19,8 @@
 #include "NiagaraFunctionLibrary.h"   // Phase 2 Step 2 -- SpawnSystemAtLocation
 #include "NiagaraComponent.h"         // Phase 2 Step 2 -- SetVariableVec3 / SetVariableFloat
 #include "NiagaraSystem.h"            // Phase 2 Step 2 -- UNiagaraSystem (DebrisSystem soft ref)
+#include "Materials/MaterialParameterCollection.h"          // Phase 2 Step 5 -- BlastMPC asset
+#include "Materials/MaterialParameterCollectionInstance.h"  // Phase 2 Step 5 -- Set*ParameterValue
 
 UExplosionSolverComponent::UExplosionSolverComponent()
 {
@@ -129,13 +131,29 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		const double Z_front   = UExplosionMathLibrary::ScaledDistance(ShockFrontRadius_m, EffectiveCharge_kgTNT);
 		const double Pso_front = UExplosionMathLibrary::PeakOverpressure(Z_front);
 		ShockFrontRadius_m += UExplosionMathLibrary::ShockVelocity(Pso_front) * DeltaTime;
+		const double Intensity = FMath::Clamp(Pso_front / UE::RealisticExplosions::Atmosphere::P0_Pa, 0.0, 1.0);
 
+		// Step 3 -- drive the shockwave shell.
 		if (ActiveShockwave)
 		{
-			const double Intensity = FMath::Clamp(
-				Pso_front / UE::RealisticExplosions::Atmosphere::P0_Pa, 0.0, 1.0);
-			ActiveShockwave->SetVariableFloat(TEXT("Radius_cm"), static_cast<float>(ShockFrontRadius_m * 100.0));
+			ActiveShockwave->SetVariableFloat(TEXT("Radius_cm"),  static_cast<float>(ShockFrontRadius_m * 100.0));
 			ActiveShockwave->SetVariableFloat(TEXT("Intensity"), static_cast<float>(Intensity));
+		}
+
+		// Step 5 -- publish blast globals so materials (shell refraction now, scorch in Step 8) can
+		// read the live shock front. Refraction strength ~ overpressure -> physically motivated.
+		if (ActiveProfile->BlastMPC)
+		{
+			if (UWorld* World = GetWorld())
+			{
+				if (UMaterialParameterCollectionInstance* MPCI =
+						World->GetParameterCollectionInstance(ActiveProfile->BlastMPC))
+				{
+					MPCI->SetScalarParameterValue(TEXT("ShockRadius_cm"), static_cast<float>(ShockFrontRadius_m * 100.0));
+					MPCI->SetScalarParameterValue(TEXT("Intensity"),      static_cast<float>(Intensity));
+					MPCI->SetVectorParameterValue(TEXT("Origin_World"),   DetonationLocation);
+				}
+			}
 		}
 	}
 

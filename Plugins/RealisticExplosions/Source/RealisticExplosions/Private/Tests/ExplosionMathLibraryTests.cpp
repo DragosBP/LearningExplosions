@@ -679,6 +679,21 @@ bool FRX_Solver_SurfaceBurstAppliesGroundFactor::RunTest(const FString&)
 }
 
 // ===========================================================================
+// Blast MPC channel (Phase 2 Step 5)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Profile_BlastMPCDefaultsUnset,
+	"RealisticExplosions.Profile.BlastMPCDefaultsUnset", RX_TEST_FLAGS)
+bool FRX_Profile_BlastMPCDefaultsUnset::RunTest(const FString&)
+{
+	// Phase 2 Step 5 -- a fresh profile has no MPC, so the per-tick publish is skipped (graceful)
+	// until MPC_BlastGlobals is assigned.
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	TestNull(TEXT("BlastMPC defaults to unset"), Profile->BlastMPC.Get());
+	return true;
+}
+
+// ===========================================================================
 // Fireball spawn radius (Phase 2 Step 4)
 // ===========================================================================
 

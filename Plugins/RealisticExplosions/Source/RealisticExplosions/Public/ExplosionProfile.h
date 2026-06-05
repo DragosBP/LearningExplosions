@@ -8,6 +8,7 @@
 #include "ExplosionProfile.generated.h"
 
 class UNiagaraSystem;
+class UMaterialParameterCollection;
 
 /**
  * Data carrier for one explosion configuration: explosive material, charge mass, physical
@@ -141,6 +142,15 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
 	TSoftObjectPtr<UNiagaraSystem> DustSystem;
+
+	/**
+	 * Material Parameter Collection published each tick during a blast (Phase 2 Step 5):
+	 * Scalar ShockRadius_cm, Scalar Intensity (Pso/P0 clamped 0..1), Vector Origin_World.
+	 * Consumed by the NS_Shockwave shell refraction material now, and by Step 8 thermal
+	 * scorch later. Optional: if unset, nothing is published (graceful).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
+	TObjectPtr<UMaterialParameterCollection> BlastMPC;
 
 	// ===== Derived values =====
 
