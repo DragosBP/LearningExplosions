@@ -7,6 +7,8 @@
 #include "ExplosionTypes.h"
 #include "ExplosionProfile.generated.h"
 
+class UNiagaraSystem;
+
 /**
  * Data carrier for one explosion configuration: explosive material, charge mass, physical
  * geometry, waveform-model choice, and the calibration constant the solver uses to convert
@@ -106,6 +108,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration",
 			  meta = (DisplayName = "Strain Gain (Pa to dimensionless strain)", ClampMin = "0.0"))
 	double StrainGain = 1.0e-2;
+
+	// ===== Visual effects (Phase 2) =====
+
+	/**
+	 * Niagara system spawned once per chunk break (Phase 2 Step 2) at FChaosBreakEvent.Location,
+	 * with User.DebrisVelocity (cm/s) and User.ChunkMass (kg) pushed from the break payload.
+	 * Optional: if unset, a break is a graceful no-op (no debris). Authored as NS_Debris.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
+	TSoftObjectPtr<UNiagaraSystem> DebrisSystem;
 
 	// ===== Derived values =====
 

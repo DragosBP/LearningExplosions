@@ -16,6 +16,9 @@
 #include "GeometryCollection/GeometryCollectionComponent.h"           // Step 7 -- SetNotifyBreaks + OnChaosBreakEvent
 #include "GeometryCollection/GeometryCollectionSimulationTypes.h"   // Step 8c -- EGeometryCollectionPhysicsTypeEnum
 #include "Physics/Experimental/ChaosEventType.h"                    // Step 7 -- FChaosBreakEvent payload
+#include "NiagaraFunctionLibrary.h"   // Phase 2 Step 2 -- SpawnSystemAtLocation
+#include "NiagaraComponent.h"         // Phase 2 Step 2 -- SetVariableVec3 / SetVariableFloat
+#include "NiagaraSystem.h"            // Phase 2 Step 2 -- UNiagaraSystem (DebrisSystem soft ref)
 
 UExplosionSolverComponent::UExplosionSolverComponent()
 {
@@ -329,15 +332,21 @@ void UExplosionSolverComponent::SubscribeToNearbyGCs()
 
 void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& BreakEvent)
 {
-	// Step 7 -- just log the event for now. Phase 2 will spawn a Niagara debris emitter here at
-	// BreakEvent.Location, parameterized by BreakEvent.Velocity / Mass for visual heft.
-	UE_LOG(LogTemp, Log,
-		TEXT("RX break: bone %d at %s vel %s mass %.2f kg (fromCrumble=%d)"),
-		BreakEvent.Index,
-		*BreakEvent.Location.ToString(),
-		*BreakEvent.Velocity.ToString(),
-		BreakEvent.Mass,
-		BreakEvent.bFromCrumble ? 1 : 0);
+	// Phase 2 Step 2 -- spawn a one-shot Niagara debris burst at the break point, driven by the
+	// break payload. BreakEvent.Velocity is cm/s (UE world units); BreakEvent.Mass is kg.
+	// Graceful no-op if no profile or no debris system is assigned.
+	if (ActiveProfile && !ActiveProfile->DebrisSystem.IsNull())
+	{
+		if (UNiagaraSystem* DebrisFX = ActiveProfile->DebrisSystem.LoadSynchronous())
+		{
+			if (UNiagaraComponent* Burst = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+					this, DebrisFX, BreakEvent.Location))
+			{
+				Burst->SetVariableVec3(TEXT("DebrisVelocity"), BreakEvent.Velocity);
+				Burst->SetVariableFloat(TEXT("ChunkMass"), static_cast<float>(BreakEvent.Mass));
+			}
+		}
+	}
 
 	if (GEngine && bDrawDebugBlastRadius)
 	{

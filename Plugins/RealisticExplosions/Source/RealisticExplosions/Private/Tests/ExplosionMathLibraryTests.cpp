@@ -598,6 +598,21 @@ bool FRX_Profile_GetEffectiveTNTMass_Custom::RunTest(const FString&)
 }
 
 // ===========================================================================
+// UExplosionProfile -- Visual Effects (Phase 2 Step 2)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Profile_DebrisSystemDefaultsUnset,
+	"RealisticExplosions.Profile.DebrisSystemDefaultsUnset", RX_TEST_FLAGS)
+bool FRX_Profile_DebrisSystemDefaultsUnset::RunTest(const FString&)
+{
+	// Phase 2 Step 2 -- a freshly constructed profile has no debris system, so a chunk break is
+	// a graceful no-op (HandleGCBreakEvent early-returns) until NS_Debris is authored + assigned.
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	TestTrue(TEXT("DebrisSystem defaults to unset (null soft ref)"), Profile->DebrisSystem.IsNull());
+	return true;
+}
+
+// ===========================================================================
 // UExplosionSolverComponent (Step 5)
 // ===========================================================================
 //
