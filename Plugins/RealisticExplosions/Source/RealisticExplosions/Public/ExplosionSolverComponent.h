@@ -54,6 +54,15 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Solver")
 	double GetCurrentShockRadius_m() const;
 
+	/**
+	 * Phase 2 Step 5c -- normalized blast progress in [0,1] = SimTime_s / MaxBlastDuration_s
+	 * (clamped; returns 0 when the duration is non-positive). Pushed to NS_GroundDust as
+	 * User.SimTime_norm to decay the buoyancy-proxy column; reused by the Step 5d debug HUD and the
+	 * Step 7 temporal waveform.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Solver")
+	double GetNormalizedBlastTime() const;
+
 	// ===== Solver settings =====
 
 	/** Active duration of the placeholder dispatch (seconds). After this, bActive flips false. */
@@ -153,6 +162,16 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraComponent> ActiveShockwave;
+
+	/**
+	 * Phase 2 Step 5c -- held ground-dust Niagara component. Spawned per Detonate (bAutoDestroy=
+	 * false) and fed User.ShockRadius_cm / User.Intensity / User.Origin_World / User.SimTime_norm
+	 * each tick so the dust ring tracks the live shock front. Niagara cannot read the MPC in 5.7
+	 * (the MPC data interface is write-only), so the values are pushed as User params -- the same
+	 * pattern as ActiveShockwave above. Null when the profile has no DustSystem.
+	 */
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraComponent> ActiveGroundDust;
 
 	/**
 	 * Step 7 -- GeometryCollection components whose OnChaosBreakEvent we've already bound to.

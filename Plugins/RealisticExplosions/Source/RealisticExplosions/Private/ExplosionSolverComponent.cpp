@@ -88,8 +88,8 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		}
 	}
 
-	// Phase 2 Step 4 -- one-shot fireball (Brode radius) + rising dust column at the epicenter.
-	// Fire-and-forget (bAutoDestroy defaults true); the fireball's sphere radius is set once.
+	// Phase 2 Step 4 -- one-shot fireball (Brode radius) at the epicenter. Fire-and-forget
+	// (bAutoDestroy defaults true); the fireball's sphere radius is set once.
 	const double FireballR_cm = UExplosionMathLibrary::FireballRadius(EffectiveCharge_kgTNT) * 100.0;
 	if (!ActiveProfile->FireballSystem.IsNull())
 	{
@@ -102,11 +102,22 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 			}
 		}
 	}
+
+	// Phase 2 Step 5c -- ground dust is now a HELD component (not fire-and-forget) so its ring can
+	// track the live shock front. Niagara cannot read the MPC in 5.7 (the MPC data interface is
+	// write-only), so we push User params each tick, exactly like the Step 3 shockwave shell above.
+	if (ActiveGroundDust)
+	{
+		ActiveGroundDust->DestroyComponent();
+		ActiveGroundDust = nullptr;
+	}
 	if (!ActiveProfile->DustSystem.IsNull())
 	{
 		if (UNiagaraSystem* DustFX = ActiveProfile->DustSystem.LoadSynchronous())
 		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, DustFX, DetonationLocation);
+			ActiveGroundDust = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+				this, DustFX, DetonationLocation, FRotator::ZeroRotator, FVector(1.0),
+				/*bAutoDestroy=*/ false, /*bAutoActivate=*/ true);
 		}
 	}
 
@@ -138,6 +149,17 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		{
 			ActiveShockwave->SetVariableFloat(TEXT("Radius_cm"),  static_cast<float>(ShockFrontRadius_m * 100.0));
 			ActiveShockwave->SetVariableFloat(TEXT("Intensity"), static_cast<float>(Intensity));
+		}
+
+		// Step 5c -- drive the held ground-dust system. Same per-tick User-param push as the shell
+		// (Niagara cannot read the MPC in 5.7). The ring spawns at ShockRadius_cm, scaled by
+		// Intensity; the buoyancy-proxy column decays with SimTime_norm.
+		if (ActiveGroundDust)
+		{
+			ActiveGroundDust->SetVariableFloat(TEXT("ShockRadius_cm"), static_cast<float>(ShockFrontRadius_m * 100.0));
+			ActiveGroundDust->SetVariableFloat(TEXT("Intensity"),      static_cast<float>(Intensity));
+			ActiveGroundDust->SetVariableVec3 (TEXT("Origin_World"),   DetonationLocation);
+			ActiveGroundDust->SetVariableFloat(TEXT("SimTime_norm"),   static_cast<float>(GetNormalizedBlastTime()));
 		}
 
 		// Step 5 -- publish blast globals so materials (shell refraction now, scorch in Step 8) can
@@ -181,6 +203,11 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		{
 			ActiveShockwave->Deactivate();
 		}
+		// Phase 2 Step 5c -- likewise stop the ground-dust ring spawning; live particles age out.
+		if (ActiveGroundDust)
+		{
+			ActiveGroundDust->Deactivate();
+		}
 	}
 }
 
@@ -189,6 +216,15 @@ double UExplosionSolverComponent::GetCurrentShockRadius_m() const
 	// Phase 2 Step 3 -- the real integrated Rankine-Hugoniot front (advanced in TickComponent).
 	// Debug sphere and the NS_Shockwave shell now share this exact radius.
 	return bActive ? ShockFrontRadius_m : 0.0;
+}
+
+double UExplosionSolverComponent::GetNormalizedBlastTime() const
+{
+	// Phase 2 Step 5c -- blast progress in [0,1]. Drives the NS_GroundDust buoyancy-proxy column
+	// (User.SimTime_norm); reused by the Step 5d debug HUD and the Step 7 temporal waveform.
+	return MaxBlastDuration_s > 0.0
+		? FMath::Clamp(SimTime_s / MaxBlastDuration_s, 0.0, 1.0)
+		: 0.0;
 }
 
 void UExplosionSolverComponent::DispatchFriedlanderField()

@@ -804,4 +804,47 @@ bool FRX_FieldNode_StrainNode_NewEvaluationGraph::RunTest(const FString&)
 	return true;
 }
 
+// ===========================================================================
+// Normalized blast time (Phase 2 Step 5c)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_NormalizedBlastTimeClamps,
+	"RealisticExplosions.Solver.NormalizedBlastTimeClamps", RX_TEST_FLAGS)
+bool FRX_Solver_NormalizedBlastTimeClamps::RunTest(const FString&)
+{
+	// Phase 2 Step 5c -- GetNormalizedBlastTime() is SimTime_s / MaxBlastDuration_s clamped to
+	// [0,1]; it is the exact value the tick pushes to NS_GroundDust as User.SimTime_norm. Headless-
+	// safe: Detonate runs without a world (the GC subscribe / Niagara spawns inside it no-op on a
+	// null world / unset soft refs), and we drive SimTime_s directly rather than ticking.
+	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
+	Profile->ChargeMass_kg = 1.0;
+	Profile->ExplosiveType = EExplosiveType::TNT;
+
+	UExplosionSolverComponent* Solver = NewObject<UExplosionSolverComponent>();
+	Solver->MaxBlastDuration_s = 0.5;
+	Solver->Detonate(Profile, FVector::ZeroVector, EBlastGeometry::FreeAir);
+
+	TestNearlyEqual(TEXT("norm at t=0 is 0"),
+		Solver->GetNormalizedBlastTime(), 0.0, 1e-9);
+
+	Solver->SimTime_s = 0.25;
+	TestNearlyEqual(TEXT("norm at t=0.25 / Tmax=0.5 is 0.5"),
+		Solver->GetNormalizedBlastTime(), 0.5, 1e-9);
+
+	Solver->SimTime_s = 0.5;
+	TestNearlyEqual(TEXT("norm at t=Tmax is 1.0"),
+		Solver->GetNormalizedBlastTime(), 1.0, 1e-9);
+
+	Solver->SimTime_s = 1.0;
+	TestNearlyEqual(TEXT("norm clamps to 1.0 beyond Tmax"),
+		Solver->GetNormalizedBlastTime(), 1.0, 1e-9);
+
+	// Defensive: zero (or negative) duration must not divide by zero.
+	Solver->MaxBlastDuration_s = 0.0;
+	TestNearlyEqual(TEXT("zero duration -> 0 (no div-by-zero)"),
+		Solver->GetNormalizedBlastTime(), 0.0, 1e-9);
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
