@@ -7,6 +7,7 @@
 #include "ExplosionTypes.h"
 #include "Field/BlastFieldNode_Friedlander.h"
 #include "Field/FieldSystem.h"   // FFieldNodeBase::EFieldType
+#include "Voxel/ExplosionVoxelGrid.h"   // Phase 3 Step 1
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
 // EngineFilter places them in the "Engine" category of the Session Frontend Automation tab.
@@ -1136,6 +1137,101 @@ bool FRX_Calibration_ImpulseMomentumScaling::RunTest(const FString&)
 	// Defensive: zero mass -> 0 (no divide-by-zero).
 	TestNearlyEqual(TEXT("zero mass -> 0"),
 		S::ComputeChunkLaunchSpeed(R, W, G, 1.0, 0.0), 0.0, 1e-12);
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 1 -- voxel grid data structure
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Voxel_IndexRoundTrip,
+	"RealisticExplosions.Voxel.IndexRoundTrip", RX_TEST_FLAGS)
+bool FRX_Voxel_IndexRoundTrip::RunTest(const FString&)
+{
+	// Index(i,j,k) must be unique, dense in [0, NumCells), and round-trip via Deindex -- in 3D and
+	// in a 2D slice (Nz==1). Foundation for every later FDTD step.
+	auto CheckGrid = [this](int32 Nx, int32 Ny, int32 Nz)
+	{
+		FExplosionVoxelGrid G;
+		G.Init(FVector::ZeroVector, 10.0, Nx, Ny, Nz);
+		TestTrue(TEXT("NumCells == Nx*Ny*Nz"), G.NumCells() == Nx * Ny * Nz);
+
+		TArray<bool> Seen;
+		Seen.SetNumZeroed(G.NumCells());
+		bool bAllOk = true;
+		for (int32 k = 0; k < Nz; ++k)
+		for (int32 j = 0; j < Ny; ++j)
+		for (int32 i = 0; i < Nx; ++i)
+		{
+			const int32 Flat = G.Index(i, j, k);
+			if (Flat < 0 || Flat >= G.NumCells() || Seen[Flat]) { bAllOk = false; continue; }
+			Seen[Flat] = true;
+			int32 di, dj, dk;
+			G.Deindex(Flat, di, dj, dk);
+			if (di != i || dj != j || dk != k) { bAllOk = false; }
+		}
+		for (bool b : Seen) { bAllOk &= b; }
+		TestTrue(*FString::Printf(TEXT("unique+dense+roundtrip %dx%dx%d"), Nx, Ny, Nz), bAllOk);
+	};
+	CheckGrid(8, 6, 4);    // 3D
+	CheckGrid(10, 10, 1);  // 2D slice
+
+	FExplosionVoxelGrid G;
+	G.Init(FVector::ZeroVector, 10.0, 4, 4, 4);
+	TestTrue(TEXT("OOB -> INDEX_NONE"), G.IndexChecked(4, 0, 0) == INDEX_NONE);
+	TestFalse(TEXT("InBounds rejects negative"), G.InBounds(-1, 0, 0));
+	TestTrue(TEXT("InBounds accepts corner"), G.InBounds(3, 3, 3));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Voxel_WorldCellMapping,
+	"RealisticExplosions.Voxel.WorldCellMapping", RX_TEST_FLAGS)
+bool FRX_Voxel_WorldCellMapping::RunTest(const FString&)
+{
+	// World <-> cell mapping, with a non-zero origin, plus clamping, the 2D-slice case, and bounds.
+	const FVector Origin(100.0, 200.0, 300.0);
+	const double dx = 10.0;
+	FExplosionVoxelGrid G;
+	G.Init(Origin, dx, 8, 6, 4);
+
+	// A point inside cell (2,3,1) but NOT at its centre.
+	const FVector P = Origin + FVector(22.0, 38.0, 11.0);
+	int32 i, j, k;
+	TestTrue(TEXT("inside -> true"), G.WorldToCell(P, i, j, k));
+	TestTrue(TEXT("maps to (2,3,1)"), i == 2 && j == 3 && k == 1);
+
+	// Cell centre is exact, and within half a diagonal of any point in the cell.
+	const FVector C = G.CellCenterToWorld(2, 3, 1);
+	TestTrue(TEXT("centre exact"), C.Equals(Origin + FVector(25.0, 35.0, 15.0), 1e-3));
+	TestTrue(TEXT("centre within dx/2*sqrt3 of P"), FVector::Dist(C, P) <= dx * 0.5 * FMath::Sqrt(3.0) + 1e-3);
+
+	// Centre round-trips to the same cell.
+	int32 ci, cj, ck;
+	TestTrue(TEXT("centre maps back inside"), G.WorldToCell(C, ci, cj, ck));
+	TestTrue(TEXT("centre round-trips to (2,3,1)"), ci == 2 && cj == 3 && ck == 1);
+
+	// Outside the grid -> false.
+	int32 oi, oj, ok;
+	TestFalse(TEXT("below origin -> outside"), G.WorldToCell(Origin - FVector(1, 1, 1), oi, oj, ok));
+	TestFalse(TEXT("beyond max X -> outside"), G.WorldToCell(Origin + FVector(8 * dx + 1, 0, 0), oi, oj, ok));
+
+	// Clamp keeps indices valid and saturates to the extremes.
+	const FIntVector Cl = G.WorldToCellClamped(Origin + FVector(1000.0, -50.0, 1000.0));
+	TestTrue(TEXT("clamped in range"), Cl.X >= 0 && Cl.X < 8 && Cl.Y >= 0 && Cl.Y < 6 && Cl.Z >= 0 && Cl.Z < 4);
+	TestTrue(TEXT("clamped to (7,0,3)"), Cl.X == 7 && Cl.Y == 0 && Cl.Z == 3);
+
+	// 2D slice (Nz==1): Z collapses to a single layer.
+	FExplosionVoxelGrid G2;
+	G2.Init(FVector::ZeroVector, dx, 10, 10, 1);
+	int32 si, sj, sk;
+	TestTrue(TEXT("2D slice inside -> true"), G2.WorldToCell(FVector(5, 5, 5), si, sj, sk));
+	TestTrue(TEXT("2D slice k == 0"), sk == 0);
+	TestFalse(TEXT("2D slice Z >= dx -> outside"), G2.WorldToCell(FVector(5, 5, 15), si, sj, sk));
+
+	// World bounds.
+	const FBox B = G.WorldBounds();
+	TestTrue(TEXT("bounds min == origin"), B.Min.Equals(Origin, 1e-3));
+	TestTrue(TEXT("bounds max"), B.Max.Equals(Origin + FVector(80, 60, 40), 1e-3));
 	return true;
 }
 

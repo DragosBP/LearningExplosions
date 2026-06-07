@@ -610,9 +610,12 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
 9. KNOWN ISSUES, LIMITATIONS, AND PARKED ITEMS
 ================================================================================
 
-  - KARLOS R1-REFLECTED INSTABILITY: the spherical free-air REFLECTED decay-coefficient polynomial
-    (Z < 2.0) underflows to ~0 due to the paper's 5-decimal coefficients and a large K1. Forces use
-    INCIDENT (unaffected). Fix = Kingery-Bulmash (Step 12); workaround = DecayCoefficientFromImpulse.
+  - KARLOS R1-REFLECTED INSTABILITY (SCOPED FIX, Step 12): the spherical free-air REFLECTED
+    decay-coefficient polynomial (Z < 2.0) underflowed to ~0 (paper's 5-decimal coefficients + large
+    K1). FIXED by bypassing R1 and holding b at the stable R2 boundary value (~3.70) for Z<2 reflected
+    + a defensive return clamp; tests now hard-assert. Reflected b is DORMANT (forces/waveform use
+    INCIDENT). Full Kingery-Bulmash near-field reflected (true Z<2 curve, needed once reflected loading
+    drives live damage) -> Phase 2D.
 
   - NIAGARA CANNOT READ AN MPC (UE 5.7.4): MPC data interface is write-only. Drive emitters via
     per-tick User params on held components (AD-7).
