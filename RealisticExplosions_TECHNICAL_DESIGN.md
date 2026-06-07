@@ -548,16 +548,41 @@ PHASE 2 -- Niagara VFX + heat + realism passes  [IN PROGRESS]
       PositiveImpulse(Z)*VelocityGain) so the gain actually controls launch speed.
       + cleanup: removed the dead strain-field path (UBlastFieldNode_Strain) and the
       orphaned profile StrainGain knob.
-  8.  Thermal/radial damage: UGameplayStatics::ApplyRadialDamageWithFalloff (inner = [PLANNED]
-      FireballRadius*100) + UExplosionThermalDamageType; optional scorch MPC scalar.
-  9.  L_Showcase_Wall: long fractured wall (multi-Geometry-Collection scene).        [PLANNED]
-  10. Per-cluster wave-arrival crumble timing (collapse sweeps across the structure).[PLANNED, droppable]
-  11. Calibration against Rigby (2014) arena data -> pin VelocityGain to real throw. [PLANNED]
+  8.  Thermal + OVERPRESSURE damage to actors: thermal via ApplyRadialDamageWithFalloff (inner =  [DONE]
+      Brode fireball radius, inverse-square falloff) + UExplosionThermalDamageType; overpressure via
+      a custom per-actor pass scaled by Kinney-Graham Pso(Z) out to a Pso injury radius (Bowen/UFC
+      thresholds) + UExplosionBlastDamageType. Both fire once at Detonate.
+  9.  L_Showcase_Wall: multi-segment fractured wall + a Pso-threshold crumble gate                 [DONE]
+      (CrumbleOverpressureThreshold_kPa, ~30 kPa) so collapse extent scales with charge size; each
+      segment is its own GC -> near->far collapse sweep + per-segment throw gradient.
+  10. Per-cluster wave-arrival crumble timing (smooth single-GC sweep).        [DEFERRED -> Phase 2D, high risk]
+  11. Calibration: first-principles impulse-momentum launch model.                                 [DONE]
+      VelocityGain == effective loaded area; v = i+(Z)*A_eff/mass. See "Calibration & validation" below.
   12. Kingery-Bulmash (1984) near-field reflected fix (replaces the unstable Karlos   [PLANNED]
       R1-Reflected branch; convert the regression marker to a hard assertion).
 
-Test count progression: Phase 1 baseline 32 -> ... -> 36 (end of Step 5) -> 37 (5c) -> 38 (5d) ->
-39 (6) -> 41 (7) -> 42 (7b) -> 41 after the strain-node test was removed in the 7b cleanup.
+Test count progression: Phase 1 baseline 32 -> ... -> 36 (Step 5) -> 37 (5c) -> 38 (5d) -> 39 (6) ->
+41 (7) -> 42 (7b) -> 41 (7b cleanup removed the strain-node test) -> 45 (8) -> 46 (9) -> 47 (11).
+
+CALIBRATION & VALIDATION (Step 11). The chunk launch uses the IMPULSE-MOMENTUM theorem: an object
+from rest reaches v = J/m, and for a blast the impulse J = specific impulse i+ * effective loaded
+area A, so v = i+(Z) * A_eff / mass. The engine's AddRadialImpulse (mass-scaled) implements exactly
+this, and VelocityGain plays the role of A_eff (modulo a fixed unit constant) -- a documentable
+physical quantity, not a magic number. Validated by FRX_Calibration_ImpulseMomentumScaling and tuned
+in PIE via the on-screen launch-speed readout (set VelocityGain so near-field debris ~ tens of m/s).
+Sources: impulse-momentum theorem (classical mechanics); Tyas, Rigby et al. (2019) "Experimental
+Measurement of Specific Impulse Distribution... of Plates Subjected to Near-Field Explosive Blasts,"
+Experimental Mechanics (Springer), DOI 10.1007/s11340-018-00438-3 (object velocity proportional to
+imparted specific impulse; i = v*rho*t -> v = i*A/m); UFC 3-340-02 (DoD 2008) (object/fragment
+velocities from blast impulse); "Blast Loads -- an overview," ScienceDirect.
+
+--------------------------------------------------------------------------------
+PHASE 2D -- Deferred / High-Risk / Final-Cleanup Backlog   [BACKLOG]
+--------------------------------------------------------------------------------
+  Items pushed out of the linear sequence, tackled after Step 12: Step 10 (per-cluster smooth sweep,
+  high-risk Chaos item-index work); the Step 5d VFX DebugMode Niagara authoring (C++ done); scorch /
+  blast decals; post-process distortion volume; drag / dynamic-pressure (Cd*q) impulse + per-chunk
+  effective area; arrival-time-staggered damage.
 
 --------------------------------------------------------------------------------
 PHASE 3 -- Voxel acoustic hybrid solver + confined/bunker scene   [PLANNED, names only]
@@ -637,6 +662,10 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
   - Rigby, Tyas, Bennett, Clarke & Fay (2014), IJPS 5(1):1-19 -- negative phase (cubic + extended
     Friedlander), peak underpressure, negative impulse, Teich coefficients; arena calibration set.
   - Teich & Gebbeken (2010) -- extended-Friedlander negative-phase model.
+  - Tyas, Rigby et al. (2019), "Experimental Measurement of Specific Impulse Distribution and
+    Transient Deformation of Plates Subjected to Near-Field Explosive Blasts," Experimental Mechanics
+    (Springer), DOI 10.1007/s11340-018-00438-3 -- object velocity proportional to imparted specific
+    impulse via momentum (i = v*rho*t -> v = i*A/m); basis for the Step 11 launch calibration.
   - Anderson (2003), "Modern Compressible Flow" 3rd ed., McGraw-Hill, Ch. 7 -- Rankine-Hugoniot
     shock velocity.
   - Brode (1959), Phys. of Fluids 2(2):217 -- fireball radius.

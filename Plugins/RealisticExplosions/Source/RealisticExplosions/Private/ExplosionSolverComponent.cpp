@@ -20,6 +20,8 @@
 #include "NiagaraSystem.h"            // Phase 2 Step 2 -- UNiagaraSystem (DebrisSystem soft ref)
 #include "Materials/MaterialParameterCollection.h"          // Phase 2 Step 5 -- BlastMPC asset
 #include "Materials/MaterialParameterCollectionInstance.h"  // Phase 2 Step 5 -- Set*ParameterValue
+#include "Kismet/GameplayStatics.h"                          // Phase 2 Step 8 -- ApplyRadialDamageWithFalloff / ApplyDamage
+#include "ExplosionDamageTypes.h"                            // Phase 2 Step 8 -- thermal / blast damage types
 
 UExplosionSolverComponent::UExplosionSolverComponent()
 {
@@ -62,6 +64,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	// exactly once when this blast's wave arrives. Stale entries from a previous detonation would
 	// otherwise prevent the same GC from breaking on the new shot.
 	CrumbledGCs.Reset();
+	PendingLaunchGCs.Reset();
 
 	// Phase 2 Step 3 -- start the shock front at the fireball surface (Brode 1959) so the wave
 	// detaches from a physical radius rather than a singular Z=0, then (re)spawn the held shell.
@@ -128,6 +131,101 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		if (World->LineTraceSingleByChannel(GroundHit, TraceStart, TraceEnd, ECC_WorldStatic))
 		{
 			CachedGroundZ_cm = GroundHit.ImpactPoint.Z;
+		}
+	}
+
+	// Phase 2 Step 8 -- explosion damage to gameplay actors: an intense THERMAL core inside the Brode
+	// fireball plus OVERPRESSURE blast injury scaled by the real Kinney-Graham Pso(Z) out to a Pso
+	// injury-threshold radius. Both fire once here (wave transit to nearby actors is sub-0.1 s).
+	if (ActiveProfile->bApplyExplosionDamage)
+	{
+		AActor* const Causer = GetOwner();
+
+		// 1) Thermal: engine radial damage, full inside the fireball, inverse-square falloff to outer.
+		if (ActiveProfile->BaseThermalDamage > 0.0)
+		{
+			const double InnerR_m = ComputeThermalInnerRadius_m(EffectiveCharge_kgTNT);
+			const double OuterR_m = ComputeThermalOuterRadius_m(EffectiveCharge_kgTNT, ActiveProfile->ThermalOuterRadiusFactor);
+			TSubclassOf<UDamageType> ThermalDT = ActiveProfile->ThermalDamageType;
+			if (!ThermalDT.Get())
+			{
+				ThermalDT = UExplosionThermalDamageType::StaticClass();
+			}
+			TArray<AActor*> IgnoreActors;
+			if (Causer)
+			{
+				IgnoreActors.Add(Causer);
+			}
+			UGameplayStatics::ApplyRadialDamageWithFalloff(
+				this, static_cast<float>(ActiveProfile->BaseThermalDamage), 0.0f, DetonationLocation,
+				static_cast<float>(InnerR_m * 100.0), static_cast<float>(OuterR_m * 100.0),
+				/*DamageFalloff=*/ 2.0f, ThermalDT, IgnoreActors, Causer);
+		}
+
+		// 2) Overpressure: per-actor blast injury scaled by Pso(Z), out to the injury radius. Custom
+		// pass because the engine's pow-falloff cannot follow the Kinney-Graham curve. GCs are skipped
+		// (the crumble path owns them).
+		int32 BlastActors = 0;
+		double InjuryR_m  = 0.0;
+		if (ActiveProfile->BaseBlastDamage > 0.0)
+		{
+			InjuryR_m = ComputeOverpressureInjuryRadius_m(
+				EffectiveCharge_kgTNT, UE::RealisticExplosions::BlastInjury::Pso_InjuryThreshold_Pa);
+			if (UWorld* DamageWorld = GetWorld())
+			{
+				TSubclassOf<UDamageType> BlastDT = ActiveProfile->BlastDamageType;
+				if (!BlastDT.Get())
+				{
+					BlastDT = UExplosionBlastDamageType::StaticClass();
+				}
+
+				FCollisionObjectQueryParams ObjQuery;
+				ObjQuery.AddObjectTypesToQuery(ECC_WorldStatic);
+				ObjQuery.AddObjectTypesToQuery(ECC_WorldDynamic);
+				ObjQuery.AddObjectTypesToQuery(ECC_PhysicsBody);
+				ObjQuery.AddObjectTypesToQuery(ECC_Pawn);
+				ObjQuery.AddObjectTypesToQuery(ECC_Vehicle);
+				ObjQuery.AddObjectTypesToQuery(ECC_Destructible);
+
+				TArray<FOverlapResult> DamageOverlaps;
+				FCollisionQueryParams DmgParams(SCENE_QUERY_STAT(RX_BlastDamage), /*bTraceComplex=*/ false, Causer);
+				DamageWorld->OverlapMultiByObjectType(DamageOverlaps, DetonationLocation, FQuat::Identity,
+					ObjQuery, FCollisionShape::MakeSphere(static_cast<float>(InjuryR_m * 100.0)), DmgParams);
+
+				TSet<AActor*> Damaged;
+				for (const FOverlapResult& Overlap : DamageOverlaps)
+				{
+					UPrimitiveComponent* Prim = Overlap.GetComponent();
+					if (Prim && Prim->IsA<UGeometryCollectionComponent>())
+					{
+						continue;  // GCs are handled by the crumble path, not HP damage
+					}
+					AActor* A = Overlap.GetActor();
+					if (!A || A == Causer || Damaged.Contains(A))
+					{
+						continue;
+					}
+					const double R_m  = (A->GetActorLocation() - DetonationLocation).Size() * 0.01;
+					const double Frac = ComputeOverpressureDamageFraction(
+						R_m, EffectiveCharge_kgTNT,
+						UE::RealisticExplosions::BlastInjury::Pso_InjuryThreshold_Pa,
+						UE::RealisticExplosions::BlastInjury::Pso_Lethal_Pa);
+					if (Frac > 0.0)
+					{
+						UGameplayStatics::ApplyDamage(A,
+							static_cast<float>(ActiveProfile->BaseBlastDamage * Frac), nullptr, Causer, BlastDT);
+						Damaged.Add(A);
+						++BlastActors;
+					}
+				}
+			}
+		}
+
+		if (GEngine && bDrawDebugBlastRadius)
+		{
+			GEngine->AddOnScreenDebugMessage(/*Key=*/ 9, /*Time=*/ 4.0f, FColor::Red,
+				FString::Printf(TEXT("RX Damage: blastActors=%d  injuryR=%.1fm  fireballR=%.2fm"),
+					BlastActors, InjuryR_m, ComputeThermalInnerRadius_m(EffectiveCharge_kgTNT)));
 		}
 	}
 
@@ -337,7 +435,112 @@ double UExplosionSolverComponent::ComputeRadialImpulseStrength(
 	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
 	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
 	const double iPlus = UExplosionMathLibrary::PositiveImpulse(Pso, Tplus, b);
+	// Impulse-momentum model (Step 11): the launched chunk reaches v = J/m, with blast impulse
+	// J = i+(Z) * effective loaded area; VelocityGain plays the role of that area (x a fixed unit
+	// constant). Sources: impulse-momentum theorem; Tyas/Rigby et al. (2019) Experimental Mechanics
+	// (object velocity proportional to imparted specific impulse; i = v*rho*t -> v = i*A/m);
+	// UFC 3-340-02 (object/fragment velocities from blast impulse).
 	return iPlus * VelocityGain;
+}
+
+double UExplosionSolverComponent::ComputeChunkLaunchSpeed(
+	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg)
+{
+	// Phase 2 Step 11 -- impulse-momentum launch speed v = J / m. Matches the dv the engine applies
+	// via AddRadialImpulse(bVelChange=false), which is mass-scaled. See ComputeRadialImpulseStrength
+	// for the model + sources.
+	if (ChunkMass_kg <= 0.0)
+	{
+		return 0.0;
+	}
+	return ComputeRadialImpulseStrength(Distance_m, ChargeMass_kgTNT, Geometry, VelocityGain) / ChunkMass_kg;
+}
+
+double UExplosionSolverComponent::ComputeThermalInnerRadius_m(double ChargeMass_kgTNT)
+{
+	// Inside the Brode fireball = full thermal exposure (incineration).
+	return UExplosionMathLibrary::FireballRadius(ChargeMass_kgTNT);
+}
+
+double UExplosionSolverComponent::ComputeThermalOuterRadius_m(double ChargeMass_kgTNT, double OuterFactor)
+{
+	// Thermal radiative flux ~ 1/R^2 from the fireball; the factor lumps fireball temperature and
+	// burn threshold. Paired with DamageFalloff = 2 in the radial-damage call (inverse-square).
+	return UExplosionMathLibrary::FireballRadius(ChargeMass_kgTNT) * FMath::Max(OuterFactor, 1.0);
+}
+
+double UExplosionSolverComponent::ComputeThermalDamageScale(
+	double Distance_m, double InnerRadius_m, double OuterRadius_m, double DamageFalloff)
+{
+	// EXACT mirror of FRadialDamageParams::GetDamageScale (engine DamageEvents.cpp) so the headless
+	// test reproduces the falloff that ApplyRadialDamageWithFalloff applies in the live call.
+	const double VInner = FMath::Max(0.0, InnerRadius_m);
+	const double VOuter = FMath::Max(OuterRadius_m, VInner);
+	const double VDist  = FMath::Max(0.0, Distance_m);
+	if (VDist >= VOuter)
+	{
+		return 0.0;
+	}
+	if (DamageFalloff == 0.0 || VDist <= VInner)
+	{
+		return 1.0;
+	}
+	const double Scale = 1.0 - (VDist - VInner) / (VOuter - VInner);
+	return FMath::Pow(Scale, DamageFalloff);
+}
+
+double UExplosionSolverComponent::ComputeOverpressureDamageFraction(
+	double Distance_m, double ChargeMass_kgTNT, double PsoThreshold_Pa, double PsoLethal_Pa)
+{
+	// Blast-injury fraction: the local Kinney-Graham Pso(Z) ramped linearly from 0 at the injury
+	// threshold to 1 at the lethal overpressure (a defensible simplification of the Bowen curves).
+	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
+	if (PsoLethal_Pa <= PsoThreshold_Pa)
+	{
+		return (Pso >= PsoLethal_Pa) ? 1.0 : 0.0;
+	}
+	return FMath::Clamp((Pso - PsoThreshold_Pa) / (PsoLethal_Pa - PsoThreshold_Pa), 0.0, 1.0);
+}
+
+double UExplosionSolverComponent::ComputeOverpressureInjuryRadius_m(double ChargeMass_kgTNT, double PsoThreshold_Pa)
+{
+	// Largest R where Pso(Z(R)) >= threshold. Pso is monotone decreasing in R, so bisect the crossover.
+	if (ChargeMass_kgTNT <= 0.0 || PsoThreshold_Pa <= 0.0)
+	{
+		return 0.0;
+	}
+	auto PsoAtR = [ChargeMass_kgTNT](double R)
+	{
+		return UExplosionMathLibrary::PeakOverpressure(UExplosionMathLibrary::ScaledDistance(R, ChargeMass_kgTNT));
+	};
+	double Lo = 0.0;      // Pso(0) = 808 * P0, far above any threshold
+	double Hi = 1000.0;   // expand until Pso(Hi) < threshold (far-field Pso is tiny)
+	for (int32 i = 0; i < 12 && PsoAtR(Hi) >= PsoThreshold_Pa; ++i)
+	{
+		Hi *= 2.0;
+	}
+	for (int32 Iter = 0; Iter < 60; ++Iter)
+	{
+		const double Mid = 0.5 * (Lo + Hi);
+		if (PsoAtR(Mid) >= PsoThreshold_Pa)
+		{
+			Lo = Mid;
+		}
+		else
+		{
+			Hi = Mid;
+		}
+	}
+	return 0.5 * (Lo + Hi);
+}
+
+bool UExplosionSolverComponent::IsCrumbleTriggered(double Distance_m, double ChargeMass_kgTNT, double FailureThreshold_Pa)
+{
+	// Phase 2 Step 9 -- a structure collapses only if the blast is strong enough at its range.
+	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
+	return Pso >= FailureThreshold_Pa;
 }
 
 void UExplosionSolverComponent::DispatchFriedlanderField()
@@ -499,7 +702,29 @@ void UExplosionSolverComponent::DispatchStrainField()
 	const double W   = EffectiveCharge_kgTNT;
 	const double W13 = FMath::Pow(FMath::Max(W, 1.0e-9), 1.0 / 3.0);
 
+	// Step 7b (DEFERRED launch) -- apply the radial blast impulse for GCs that crumbled on a PREVIOUS
+	// tick. Their chunks are now free particles, so the impulse actually reaches them (a same-tick
+	// impulse misses -- Chaos runs the field before the cluster release in the shared physics step).
+	for (const TObjectPtr<UGeometryCollectionComponent>& GC : PendingLaunchGCs)
+	{
+		if (!GC)
+		{
+			continue;
+		}
+		const double R_m = (GC->GetComponentLocation() - DetonationLocation).Size() * 0.01;
+		if (R_m < 1.0e-3)
+		{
+			continue;
+		}
+		const double Strength = ComputeRadialImpulseStrength(R_m, W, BurstGeometry, ActiveProfile->VelocityGain);
+		GC->AddRadialImpulse(DetonationLocation, /*Radius (unused for Constant)*/ 0.0f,
+		                     static_cast<float>(Strength), ERadialImpulseFalloff::RIF_Constant,
+		                     /*bVelChange=*/ false);
+	}
+	PendingLaunchGCs.Reset();
+
 	int32 NewlyCrumbled = 0;
+	double LastCrumbleR_m = 0.0;   // Step 11 -- distance of the most recent crumble, for the launch-speed readout
 	for (const TObjectPtr<UGeometryCollectionComponent>& GC : SubscribedGCs)
 	{
 		if (!GC || CrumbledGCs.Contains(GC))
@@ -518,30 +743,37 @@ void UExplosionSolverComponent::DispatchStrainField()
 		const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 		const double Ta  = UExplosionMathLibrary::ArrivalTime(R_m, Pso);
 
-		if (SimTime_s >= Ta)
+		// Step 9 -- crumble only once the wave has ARRIVED (SimTime >= Ta) AND the local overpressure
+		// is strong enough to fail the structure. So a weak charge leaves far GCs standing; a big one
+		// levels them. (Re-checked cheaply each tick; a sub-threshold GC simply never crumbles.)
+		if (SimTime_s >= Ta && IsCrumbleTriggered(R_m, EffectiveCharge_kgTNT, CrumbleOverpressureThreshold_kPa * 1000.0))
 		{
 			GC->CrumbleActiveClusters();
 
-			// Step 7b -- launch the freed chunks with a radial blast IMPULSE (engine's own GC blast
-			// API). Strength = analytical positive specific impulse i+(Z) * VelocityGain (the gain
-			// lumps exposed-area / coupling). RIF_Constant -> each chunk gets a radially-outward
-			// impulse from the detonation; bVelChange=false -> mass-scaled (heavier chunks move less).
-			// A single impulse (not a per-tick force) -> frame-rate-robust, unlike the ms-scale wave.
-			const double Strength = ComputeRadialImpulseStrength(R_m, W, BurstGeometry, ActiveProfile->VelocityGain);
-			GC->AddRadialImpulse(DetonationLocation, /*Radius (unused for Constant)*/ 0.0f,
-			                     static_cast<float>(Strength), ERadialImpulseFalloff::RIF_Constant,
-			                     /*bVelChange=*/ false);
+			// Step 7b -- queue this GC for its radial blast IMPULSE on the NEXT tick (see the deferred-
+			// launch block at the top of this function). Applying the impulse here, the same tick as
+			// the crumble, misses because Chaos runs the impulse field before the cluster release in
+			// the shared physics step -- it would hit the still-clustered body. One tick later the
+			// chunks are free particles and the impulse (i+(Z) * VelocityGain, radial, mass-scaled)
+			// launches them outward.
+			PendingLaunchGCs.Add(GC);
 
 			CrumbledGCs.Add(GC);
+			LastCrumbleR_m = R_m;
 			++NewlyCrumbled;
 		}
 	}
 
 	if (GEngine && bDrawDebugBlastRadius && NewlyCrumbled > 0)
 	{
+		// Step 11 -- show the impulse-momentum launch speed for a reference chunk mass so VelocityGain
+		// can be tuned to realistic near-field debris speeds (~tens of m/s).
+		constexpr double RefChunkMass_kg = 10.0;
+		const double LaunchV = ComputeChunkLaunchSpeed(LastCrumbleR_m, W, BurstGeometry,
+			ActiveProfile->VelocityGain, RefChunkMass_kg);
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 7, /*Time=*/ 4.0f, FColor::Cyan,
-			FString::Printf(TEXT("RX Path A2 (crumble): %d GC(s) at SimT=%.4fs"),
-				NewlyCrumbled, SimTime_s));
+			FString::Printf(TEXT("RX Path A2 (crumble): %d GC(s) at SimT=%.4fs  | launch v(%.0fkg)=%.1f m/s"),
+				NewlyCrumbled, SimTime_s, RefChunkMass_kg, LaunchV));
 	}
 }
 

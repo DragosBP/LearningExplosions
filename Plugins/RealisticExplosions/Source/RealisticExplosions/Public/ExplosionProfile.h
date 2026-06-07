@@ -5,10 +5,12 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "ExplosionTypes.h"
+#include "Templates/SubclassOf.h"
 #include "ExplosionProfile.generated.h"
 
 class UNiagaraSystem;
 class UMaterialParameterCollection;
+class UDamageType;
 
 /**
  * Data carrier for one explosion configuration: explosive material, charge mass, physical
@@ -139,6 +141,38 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
 	TObjectPtr<UMaterialParameterCollection> BlastMPC;
+
+	// ===== Damage (Phase 2 Step 8) =====
+
+	/** Master toggle: deal thermal + overpressure damage to actors on detonation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")
+	bool bApplyExplosionDamage = true;
+
+	/**
+	 * Full thermal (burn) damage dealt to actors inside the Brode fireball; falls off inverse-square
+	 * to the thermal outer radius. HP amount is a game-abstraction tunable; the physics is the radius.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage", meta = (ClampMin = "0.0"))
+	double BaseThermalDamage = 200.0;
+
+	/** Thermal outer (zero-damage) radius = FireballRadius(W) * this (lumps fireball temp + burn threshold). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage", meta = (ClampMin = "1.0"))
+	double ThermalOuterRadiusFactor = 6.0;
+
+	/**
+	 * Blast (overpressure) damage dealt at/above the lethal overpressure; scales down with the local
+	 * Kinney-Graham Pso(Z) to zero at the injury threshold (constants in ExplosionTypes.h BlastInjury).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage", meta = (ClampMin = "0.0"))
+	double BaseBlastDamage = 100.0;
+
+	/** Damage type for the thermal (fireball) damage. Defaults to UExplosionThermalDamageType when unset. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")
+	TSubclassOf<UDamageType> ThermalDamageType;
+
+	/** Damage type for the overpressure (blast) damage. Defaults to UExplosionBlastDamageType when unset. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")
+	TSubclassOf<UDamageType> BlastDamageType;
 
 	// ===== Derived values =====
 

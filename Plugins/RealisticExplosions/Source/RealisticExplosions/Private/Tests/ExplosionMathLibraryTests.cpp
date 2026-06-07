@@ -986,4 +986,150 @@ bool FRX_RadialImpulse_StrengthFalloffAndGain::RunTest(const FString&)
 	return true;
 }
 
+// ===========================================================================
+// Explosion damage -- thermal + overpressure (Phase 2 Step 8)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Thermal_InnerRadiusFromFireball,
+	"RealisticExplosions.Solver.Thermal_InnerRadiusFromFireball", RX_TEST_FLAGS)
+bool FRX_Thermal_InnerRadiusFromFireball::RunTest(const FString&)
+{
+	// Phase 2 Step 8 -- the thermal full-damage radius is the Brode fireball radius; outer = inner*factor.
+	using S = UExplosionSolverComponent;
+	TestNearlyEqual(TEXT("inner @1kg == 0.28 m"), S::ComputeThermalInnerRadius_m(1.0), 0.28, 1e-9);
+	TestNearlyEqual(TEXT("inner @8kg == 0.56 m"), S::ComputeThermalInnerRadius_m(8.0), 0.56, 1e-9);
+	TestNearlyEqual(TEXT("outer == inner * 6"),
+		S::ComputeThermalOuterRadius_m(1.0, 6.0), 0.28 * 6.0, 1e-9);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Thermal_FalloffMonotonic,
+	"RealisticExplosions.Solver.Thermal_FalloffMonotonic", RX_TEST_FLAGS)
+bool FRX_Thermal_FalloffMonotonic::RunTest(const FString&)
+{
+	// Phase 2 Step 8 -- mirror of the engine radial falloff: full inside inner, zero at/after outer,
+	// strictly decreasing in the band.
+	using S = UExplosionSolverComponent;
+	const double Inner = 0.28, Outer = 1.68, Falloff = 2.0;
+	TestNearlyEqual(TEXT("full inside inner"),    S::ComputeThermalDamageScale(0.10,  Inner, Outer, Falloff), 1.0, 1e-9);
+	TestNearlyEqual(TEXT("full exactly at inner"),S::ComputeThermalDamageScale(Inner, Inner, Outer, Falloff), 1.0, 1e-9);
+	TestNearlyEqual(TEXT("zero at outer"),        S::ComputeThermalDamageScale(Outer, Inner, Outer, Falloff), 0.0, 1e-9);
+	TestNearlyEqual(TEXT("zero beyond outer"),    S::ComputeThermalDamageScale(5.0,   Inner, Outer, Falloff), 0.0, 1e-9);
+
+	double Prev = S::ComputeThermalDamageScale(Inner, Inner, Outer, Falloff);  // == 1.0
+	for (int32 i = 1; i <= 20; ++i)
+	{
+		const double R  = Inner + (Outer - Inner) * (i / 21.0);
+		const double Sc = S::ComputeThermalDamageScale(R, Inner, Outer, Falloff);
+		if (!(Sc < Prev))
+		{
+			AddError(FString::Printf(TEXT("thermal scale not strictly decreasing at R=%g (prev=%g curr=%g)"), R, Prev, Sc));
+			return false;
+		}
+		Prev = Sc;
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Overpressure_DamageFractionFalloff,
+	"RealisticExplosions.Solver.Overpressure_DamageFractionFalloff", RX_TEST_FLAGS)
+bool FRX_Overpressure_DamageFractionFalloff::RunTest(const FString&)
+{
+	// Phase 2 Step 8 -- overpressure injury fraction follows Pso(Z): saturated near in, zero past the
+	// injury threshold radius, strictly decreasing in the band.
+	using S = UExplosionSolverComponent;
+	const double W = 1.0, Thr = 35.0e3, Leth = 300.0e3;
+	TestNearlyEqual(TEXT("saturated near in (Pso >> lethal)"),
+		S::ComputeOverpressureDamageFraction(0.5, W, Thr, Leth), 1.0, 1e-9);
+	TestNearlyEqual(TEXT("zero far out (Pso < threshold)"),
+		S::ComputeOverpressureDamageFraction(15.0, W, Thr, Leth), 0.0, 1e-9);
+
+	const double F2 = S::ComputeOverpressureDamageFraction(2.0, W, Thr, Leth);
+	const double F3 = S::ComputeOverpressureDamageFraction(3.0, W, Thr, Leth);
+	const double F4 = S::ComputeOverpressureDamageFraction(4.0, W, Thr, Leth);
+	TestTrue(TEXT("fraction in (0,1), strictly decreasing across the injury band"),
+		F2 < 1.0 && F2 > F3 && F3 > F4 && F4 > 0.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Overpressure_InjuryRadiusFromThreshold,
+	"RealisticExplosions.Solver.Overpressure_InjuryRadiusFromThreshold", RX_TEST_FLAGS)
+bool FRX_Overpressure_InjuryRadiusFromThreshold::RunTest(const FString&)
+{
+	// Phase 2 Step 8 -- the injury radius is where Pso(Z(R)) == threshold, and (since Z is fixed at the
+	// threshold) it scales as W^(1/3).
+	using S  = UExplosionSolverComponent;
+	using ML = UExplosionMathLibrary;
+	const double Thr = 35.0e3;
+	const double R1 = S::ComputeOverpressureInjuryRadius_m(1.0, Thr);
+	const double R8 = S::ComputeOverpressureInjuryRadius_m(8.0, Thr);
+	TestTrue(TEXT("injury radius positive"), R1 > 0.0);
+	TestNearlyEqual(TEXT("Pso at the injury radius ~= threshold"),
+		ML::PeakOverpressure(ML::ScaledDistance(R1, 1.0)), Thr, Thr * 0.02);
+	TestNearlyEqual(TEXT("injury radius scales as W^(1/3): R(8kg) == 2 R(1kg)"),
+		R8, 2.0 * R1, R1 * 1.0e-3);
+	return true;
+}
+
+// ===========================================================================
+// Charge-dependent crumble gate (Phase 2 Step 9)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Crumble_OverpressureThreshold,
+	"RealisticExplosions.Solver.Crumble_OverpressureThreshold", RX_TEST_FLAGS)
+bool FRX_Crumble_OverpressureThreshold::RunTest(const FString&)
+{
+	// Phase 2 Step 9 -- a structure crumbles only where the local overpressure clears the failure
+	// threshold, so HOW MUCH collapses scales with charge size.
+	using S = UExplosionSolverComponent;
+	const double Thr = 30.0e3;  // 30 kPa default failure threshold
+
+	// Near (high Pso) crumbles; far (low Pso) does not -- for a 1 kg charge.
+	TestTrue (TEXT("crumbles near in (R=2 m, W=1)"),  S::IsCrumbleTriggered(2.0,  1.0, Thr));
+	TestFalse(TEXT("survives far out (R=10 m, W=1)"), S::IsCrumbleTriggered(10.0, 1.0, Thr));
+
+	// Charge-dependent at fixed range: a section at 10 m survives a 1 kg charge but a 27 kg charge
+	// (3x scaled distance shrink) crumbles it.
+	TestFalse(TEXT("10 m survives 1 kg"),   S::IsCrumbleTriggered(10.0, 1.0,  Thr));
+	TestTrue (TEXT("10 m crumbles for 27 kg"), S::IsCrumbleTriggered(10.0, 27.0, Thr));
+	return true;
+}
+
+// ===========================================================================
+// Calibration -- impulse-momentum launch model (Phase 2 Step 11)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Calibration_ImpulseMomentumScaling,
+	"RealisticExplosions.Solver.Calibration_ImpulseMomentumScaling", RX_TEST_FLAGS)
+bool FRX_Calibration_ImpulseMomentumScaling::RunTest(const FString&)
+{
+	// Phase 2 Step 11 -- the chunk launch speed follows the impulse-momentum theorem
+	// v = i+(Z) * VelocityGain / mass: linear in VelocityGain, inverse in mass, and decreasing with
+	// distance (tracks i+). Sources: Tyas/Rigby (2019) Exp. Mechanics; UFC 3-340-02.
+	using S = UExplosionSolverComponent;
+	const double R = 2.0, W = 1.0, m = 10.0;
+	const EBlastGeometry G = EBlastGeometry::FreeAir;
+
+	const double v1 = S::ComputeChunkLaunchSpeed(R, W, G, 1.0, m);
+	TestTrue(TEXT("launch speed positive"), v1 > 0.0);
+
+	// Linear in VelocityGain (the calibration knob = effective area).
+	TestNearlyEqual(TEXT("v linear in VelocityGain"),
+		S::ComputeChunkLaunchSpeed(R, W, G, 3.0, m), 3.0 * v1, FMath::Abs(v1) * 1e-9);
+
+	// Inverse in chunk mass (mass-scaled impulse).
+	TestNearlyEqual(TEXT("v inverse in mass"),
+		S::ComputeChunkLaunchSpeed(R, W, G, 1.0, 2.0 * m), 0.5 * v1, FMath::Abs(v1) * 1e-9);
+
+	// Decreases with distance (tracks i+).
+	const double vNear = S::ComputeChunkLaunchSpeed(1.0,  W, G, 1.0, m);
+	const double vFar  = S::ComputeChunkLaunchSpeed(10.0, W, G, 1.0, m);
+	TestTrue(TEXT("v decreases with distance"), vNear > vFar && vFar > 0.0);
+
+	// Defensive: zero mass -> 0 (no divide-by-zero).
+	TestNearlyEqual(TEXT("zero mass -> 0"),
+		S::ComputeChunkLaunchSpeed(R, W, G, 1.0, 0.0), 0.0, 1e-12);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

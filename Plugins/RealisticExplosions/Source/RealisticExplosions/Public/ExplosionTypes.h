@@ -13,6 +13,17 @@ namespace UE::RealisticExplosions::Atmosphere
 	inline constexpr double RhoAir_kgm3 = 1.225;
 }
 
+namespace UE::RealisticExplosions::BlastInjury
+{
+	// Personnel blast-injury INCIDENT overpressure thresholds (Pa). These describe the TARGET's
+	// vulnerability (a human), not the charge, so they are constants here; per-target tuning is a
+	// Phase 4+ refinement. The damage ramp between them is a defensible simplification of the
+	// probabilistic Bowen injury curves.
+	// Source: Bowen et al. (1968) blast-injury curves; UFC 3-340-02 personnel thresholds.
+	inline constexpr double Pso_InjuryThreshold_Pa = 35.0e3;   // injury onset (eardrum rupture)
+	inline constexpr double Pso_Lethal_Pa          = 300.0e3;  // near-100% lethality (severe lung)
+}
+
 UENUM(BlueprintType)
 enum class EExplosiveType : uint8
 {

@@ -91,6 +91,51 @@ public:
 	static double ComputeRadialImpulseStrength(double Distance_m, double ChargeMass_kgTNT,
 	                                           EBlastGeometry Geometry, double VelocityGain);
 
+	/**
+	 * Phase 2 Step 11 -- impulse-momentum launch SPEED (m/s) of a crumbled chunk:
+	 *   v = J / m = ComputeRadialImpulseStrength(...) / ChunkMass = i+(Z) * VelocityGain / mass.
+	 * The engine's AddRadialImpulse(bVelChange=false) is mass-scaled, so this is the dv each chunk
+	 * actually receives. Impulse-momentum theorem (J = m*v) with blast impulse J = specific-impulse
+	 * i+ * effective loaded area; VelocityGain plays the role of that area (modulo a fixed unit
+	 * constant). Sources: Tyas/Rigby et al. (2019) Experimental Mechanics; UFC 3-340-02. Returns 0
+	 * for non-positive mass.
+	 */
+	static double ComputeChunkLaunchSpeed(double Distance_m, double ChargeMass_kgTNT,
+	                                      EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg);
+
+	// ===== Phase 2 Step 8 -- damage model (pure, static, headless-testable) =====
+
+	/** Thermal full-damage radius (m) = Brode fireball radius (inside the fireball = full burn). */
+	static double ComputeThermalInnerRadius_m(double ChargeMass_kgTNT);
+
+	/** Thermal outer (zero-damage) radius (m) = fireball radius * OuterFactor. */
+	static double ComputeThermalOuterRadius_m(double ChargeMass_kgTNT, double OuterFactor);
+
+	/**
+	 * Radial damage scale in [0,1] -- EXACT mirror of FRadialDamageParams::GetDamageScale (engine
+	 * DamageEvents.cpp): 1 at/inside InnerRadius, 0 at/beyond OuterRadius, pow(1-(R-in)/(out-in),
+	 * Falloff) in the band. Lets the headless test reproduce what ApplyRadialDamageWithFalloff does.
+	 */
+	static double ComputeThermalDamageScale(double Distance_m, double InnerRadius_m,
+	                                        double OuterRadius_m, double DamageFalloff);
+
+	/**
+	 * Overpressure blast-injury fraction in [0,1]: the local Kinney-Graham Pso(Z) ramped linearly
+	 * from 0 at PsoThreshold to 1 at PsoLethal.
+	 */
+	static double ComputeOverpressureDamageFraction(double Distance_m, double ChargeMass_kgTNT,
+	                                                double PsoThreshold_Pa, double PsoLethal_Pa);
+
+	/** Largest R (m) where Pso(Z(R)) >= PsoThreshold -- the overpressure injury radius (bisection). */
+	static double ComputeOverpressureInjuryRadius_m(double ChargeMass_kgTNT, double PsoThreshold_Pa);
+
+	/**
+	 * Phase 2 Step 9 -- crumble gate predicate: true when the local peak overpressure at distance R
+	 * reaches the structural failure threshold, i.e. PeakOverpressure(ScaledDistance(R,W)) >= Pa.
+	 * So a structure only collapses if the blast is strong enough at its range.
+	 */
+	static bool IsCrumbleTriggered(double Distance_m, double ChargeMass_kgTNT, double FailureThreshold_Pa);
+
 	// ===== Solver settings =====
 
 	/** Active duration of the placeholder dispatch (seconds). After this, bActive flips false. */
@@ -100,6 +145,16 @@ public:
 	/** Draw a debug sphere around the active blast region. Useful for the Step 5 smoke test. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings")
 	bool bDrawDebugBlastRadius = true;
+
+	/**
+	 * Phase 2 Step 9 -- a Geometry Collection only crumbles if the LOCAL peak overpressure exceeds
+	 * this failure threshold (kPa). Masonry fails ~20-70 kPa; default 30. So a weak charge leaves
+	 * far structures standing and a big charge levels them -- collapse extent scales with charge.
+	 * This is really a structural property; per-target metadata is a Phase 4+ refinement, so it
+	 * lives on the solver for now.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings", meta = (ClampMin = "0.0"))
+	double CrumbleOverpressureThreshold_kPa = 30.0;
 
 	/**
 	 * Phase 2 Step 5d -- master debug visualization toggle (separate from bDrawDebugBlastRadius).
@@ -229,4 +284,13 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TSet<TObjectPtr<UGeometryCollectionComponent>> CrumbledGCs;
+
+	/**
+	 * Phase 2 Step 7b -- GCs crumbled on the PREVIOUS tick, awaiting their radial launch impulse.
+	 * The impulse is deferred one tick because Chaos applies the impulse field before the cluster
+	 * release in the same physics step, so a same-tick impulse hits the still-clustered body. By the
+	 * next tick the chunks are free particles and the impulse reaches them. Reset per Detonate.
+	 */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UGeometryCollectionComponent>> PendingLaunchGCs;
 };
