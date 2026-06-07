@@ -63,6 +63,15 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Solver")
 	double GetNormalizedBlastTime() const;
 
+	/**
+	 * Phase 2 Step 6 -- Path B per-body impulse magnitude from the LOCAL peak overpressure:
+	 * PeakOverpressure(ScaledDistance(R, W)) * VelocityGain * TimeFalloff. Static + pure so the
+	 * monotonic-falloff automation test exercises the exact production expression (PIE visual
+	 * verification is unavailable while the editor GPU-crashes). Force scaled by VelocityGain.
+	 */
+	static double ComputePathBImpulseMagnitude(double Distance_m, double ChargeMass_kgTNT,
+	                                           double VelocityGain, double TimeFalloff);
+
 	// ===== Solver settings =====
 
 	/** Active duration of the placeholder dispatch (seconds). After this, bActive flips false. */
@@ -72,6 +81,16 @@ public:
 	/** Draw a debug sphere around the active blast region. Useful for the Step 5 smoke test. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings")
 	bool bDrawDebugBlastRadius = true;
+
+	/**
+	 * Phase 2 Step 5d -- master debug visualization toggle (separate from bDrawDebugBlastRadius).
+	 * When true: C++ draws per-chunk force lines, per-break text (mass/R/Pso/Ta) and the shock-front
+	 * ground circle, AND a DebugMode=1 User param is pushed to every Niagara system so the VFX switch
+	 * to a loud debug appearance (bright colors, large particles). The DrawDebug primitives are pure
+	 * C++, so they keep working even with the Niagara assets removed.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings")
+	bool bDebugVisualization = false;
 
 	// ===== Solver state (read-only at runtime; visible in PIE for inspection) =====
 
@@ -172,6 +191,13 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraComponent> ActiveGroundDust;
+
+	/**
+	 * Phase 2 Step 5d -- ground-plane Z (cm) under the epicenter, captured once per Detonate by a
+	 * downward line trace, so the debug shock-front circle sits on the ground for an above-ground
+	 * burst. Plain member (debug-only; not reflected).
+	 */
+	double CachedGroundZ_cm = 0.0;
 
 	/**
 	 * Step 7 -- GeometryCollection components whose OnChaosBreakEvent we've already bound to.

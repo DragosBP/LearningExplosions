@@ -847,4 +847,62 @@ bool FRX_Solver_NormalizedBlastTimeClamps::RunTest(const FString&)
 	return true;
 }
 
+// ===========================================================================
+// Debug visualization flag (Phase 2 Step 5d)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_DebugVisualizationDefaultsOff,
+	"RealisticExplosions.Solver.DebugVisualizationDefaultsOff", RX_TEST_FLAGS)
+bool FRX_Solver_DebugVisualizationDefaultsOff::RunTest(const FString&)
+{
+	// Phase 2 Step 5d -- a freshly constructed solver has debug visualization OFF, so a shipped
+	// scene never shows debug primitives or the loud VFX look unless the flag is explicitly ticked.
+	// (The DrawDebug draws + the per-system DebugMode User-param push need a live PIE world; those
+	// are verified in the smoke test. Matches the world-less idiom of the *DefaultsUnset tests.)
+	UExplosionSolverComponent* Solver = NewObject<UExplosionSolverComponent>();
+	TestFalse(TEXT("bDebugVisualization defaults to false"), Solver->bDebugVisualization);
+	return true;
+}
+
+// ===========================================================================
+// Path B spatial Pso(R) falloff (Phase 2 Step 6)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_PathB_PsoFalloffMonotonic,
+	"RealisticExplosions.Solver.PathB_PsoFalloffMonotonic", RX_TEST_FLAGS)
+bool FRX_PathB_PsoFalloffMonotonic::RunTest(const FString&)
+{
+	// Phase 2 Step 6 -- the Path B per-body push magnitude is the LOCAL peak overpressure
+	// Pso(Z(R)) * VelocityGain * Falloff. Calling the exact production helper, assert it falls off
+	// with distance (near bodies fly harder than far). This is the primary verification while
+	// in-editor PIE is blocked by the GPU driver crash; it fails if the magnitude regresses to flat.
+	const double W       = 1.0;   // 1 kg TNT
+	const double VGain   = 2.5;   // any positive (Phase 1 calibration value)
+	const double Falloff = 0.8;   // any positive in (0,1]
+
+	// (a) strictly decreasing as distance grows.
+	double Prev = UExplosionSolverComponent::ComputePathBImpulseMagnitude(1.0, W, VGain, Falloff);
+	for (int32 i = 1; i <= 100; ++i)
+	{
+		const double R = 1.0 + i * 0.5;  // 1.5 .. 51 m
+		const double M = UExplosionSolverComponent::ComputePathBImpulseMagnitude(R, W, VGain, Falloff);
+		if (!(M < Prev))
+		{
+			AddError(FString::Printf(
+				TEXT("Path B magnitude not strictly decreasing at R=%g (prev=%g curr=%g)"), R, Prev, M));
+			return false;
+		}
+		Prev = M;
+	}
+
+	// (b) strong near/far spatial gradient: 1 m push >> 10 m push (Kinney-Graham gives ~100x).
+	const double Near = UExplosionSolverComponent::ComputePathBImpulseMagnitude(1.0,  W, VGain, Falloff);
+	const double Far  = UExplosionSolverComponent::ComputePathBImpulseMagnitude(10.0, W, VGain, Falloff);
+	TestTrue(TEXT("near push exceeds 10x far push (visible spatial gradient)"), Near > 10.0 * Far);
+
+	// (c) still positive out at range.
+	TestTrue(TEXT("magnitude positive at 10 m"), Far > 0.0);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

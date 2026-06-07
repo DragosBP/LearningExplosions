@@ -99,6 +99,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					this, FireFX, DetonationLocation))
 			{
 				Fireball->SetVariableFloat(TEXT("Radius_cm"), static_cast<float>(FireballR_cm));
+				Fireball->SetVariableFloat(TEXT("DebugMode"), bDebugVisualization ? 1.0f : 0.0f);   // Step 5d
 			}
 		}
 	}
@@ -118,6 +119,21 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 			ActiveGroundDust = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
 				this, DustFX, DetonationLocation, FRotator::ZeroRotator, FVector(1.0),
 				/*bAutoDestroy=*/ false, /*bAutoActivate=*/ true);
+		}
+	}
+
+	// Phase 2 Step 5d -- capture the ground plane under the epicenter once, so the debug shock-front
+	// circle (drawn in TickComponent) sits on the ground even for an above-ground burst. Falls back
+	// to the detonation Z when there's no world (unit tests) or nothing is below.
+	CachedGroundZ_cm = DetonationLocation.Z;
+	if (UWorld* World = GetWorld())
+	{
+		FHitResult GroundHit;
+		const FVector TraceStart = DetonationLocation;
+		const FVector TraceEnd   = TraceStart - FVector(0.0, 0.0, 100000.0);  // 1 km straight down
+		if (World->LineTraceSingleByChannel(GroundHit, TraceStart, TraceEnd, ECC_WorldStatic))
+		{
+			CachedGroundZ_cm = GroundHit.ImpactPoint.Z;
 		}
 	}
 
@@ -144,11 +160,15 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		ShockFrontRadius_m += UExplosionMathLibrary::ShockVelocity(Pso_front) * DeltaTime;
 		const double Intensity = FMath::Clamp(Pso_front / UE::RealisticExplosions::Atmosphere::P0_Pa, 0.0, 1.0);
 
+		// Step 5d -- debug flag broadcast to every held Niagara system (1 = loud debug appearance).
+		const float DebugVal = bDebugVisualization ? 1.0f : 0.0f;
+
 		// Step 3 -- drive the shockwave shell.
 		if (ActiveShockwave)
 		{
 			ActiveShockwave->SetVariableFloat(TEXT("Radius_cm"),  static_cast<float>(ShockFrontRadius_m * 100.0));
 			ActiveShockwave->SetVariableFloat(TEXT("Intensity"), static_cast<float>(Intensity));
+			ActiveShockwave->SetVariableFloat(TEXT("DebugMode"), DebugVal);   // Step 5d
 		}
 
 		// Step 5c -- drive the held ground-dust system. Same per-tick User-param push as the shell
@@ -160,6 +180,7 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 			ActiveGroundDust->SetVariableFloat(TEXT("Intensity"),      static_cast<float>(Intensity));
 			ActiveGroundDust->SetVariableVec3 (TEXT("Origin_World"),   DetonationLocation);
 			ActiveGroundDust->SetVariableFloat(TEXT("SimTime_norm"),   static_cast<float>(GetNormalizedBlastTime()));
+			ActiveGroundDust->SetVariableFloat(TEXT("DebugMode"),      DebugVal);   // Step 5d
 		}
 
 		// Step 5 -- publish blast globals so materials (shell refraction now, scorch in Step 8) can
@@ -175,6 +196,23 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 					MPCI->SetScalarParameterValue(TEXT("Intensity"),      static_cast<float>(Intensity));
 					MPCI->SetVectorParameterValue(TEXT("Origin_World"),   DetonationLocation);
 				}
+			}
+		}
+
+		// Step 5d -- ground-intersection circle of the shock front (flat on the XY plane at the
+		// cached ground Z), color green->red with overpressure intensity. Pure C++ (no Niagara).
+		if (bDebugVisualization)
+		{
+			if (UWorld* World = GetWorld())
+			{
+				const uint8 Rc = (uint8)FMath::Clamp(Intensity * 255.0, 0.0, 255.0);
+				const uint8 Gc = (uint8)FMath::Clamp((1.0 - Intensity) * 255.0, 0.0, 255.0);
+				const FVector Center(DetonationLocation.X, DetonationLocation.Y, CachedGroundZ_cm);
+				DrawDebugCircle(World, Center, static_cast<float>(ShockFrontRadius_m * 100.0), 48,
+				                FColor(Rc, Gc, 0), /*bPersistentLines=*/ false, /*LifeTime=*/ -1.0f,
+				                /*DepthPriority=*/ 0, /*Thickness=*/ 2.0f,
+				                /*YAxis=*/ FVector(1, 0, 0), /*ZAxis=*/ FVector(0, 1, 0),
+				                /*bDrawAxis=*/ false);
 			}
 		}
 	}
@@ -227,6 +265,16 @@ double UExplosionSolverComponent::GetNormalizedBlastTime() const
 		: 0.0;
 }
 
+double UExplosionSolverComponent::ComputePathBImpulseMagnitude(
+	double Distance_m, double ChargeMass_kgTNT, double VelocityGain, double TimeFalloff)
+{
+	// Phase 2 Step 6 -- the local peak overpressure sets the push magnitude, so near bodies get
+	// driven far harder than far ones. Kinney-Graham Pso(Z), Z = Hopkinson-Cranz scaled distance.
+	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
+	return Pso * VelocityGain * TimeFalloff;
+}
+
 void UExplosionSolverComponent::DispatchFriedlanderField()
 {
 	if (!ActiveProfile || !FriedlanderNode)
@@ -270,13 +318,12 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		return;
 	}
 
-	// Step 5's visible-motion fallback. Linear-falloff magnitude in time -- matches what the
-	// engine's ApplyRadialForce previously did. NOT physically correct (no spatial Pso(R) falloff
-	// either); just produces a clean radial push that works on any UPrimitiveComponent with
-	// Simulate Physics ticked. Step 8 (GC pillar) will decide whether to remove this path.
-	const double Falloff   = FMath::Clamp(1.0 - (SimTime_s / MaxBlastDuration_s), 0.0, 1.0);
-	const double Magnitude = EffectiveCharge_kgTNT * 1.0e5 * ActiveProfile->VelocityGain * Falloff;
-	if (Magnitude <= 0.0)
+	// Step 5's visible-motion fallback, upgraded in Step 6 to a physically-motivated SPATIAL falloff:
+	// each overlapping body is pushed by the LOCAL peak overpressure Pso(Z(R)) (Kinney-Graham), so
+	// near bodies fly far harder than far ones. Works on any UPrimitiveComponent with Simulate
+	// Physics ticked. Falloff is the per-tick (linear-in-time) taper applied to every body.
+	const double Falloff = FMath::Clamp(1.0 - (SimTime_s / MaxBlastDuration_s), 0.0, 1.0);
+	if (Falloff <= 0.0)
 	{
 		return;
 	}
@@ -306,6 +353,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		ObjQuery, FCollisionShape::MakeSphere(SearchRadius_cm), Params);
 
 	int32 PushedCount = 0;
+	double MaxMagnitude = 0.0;   // Step 6 -- strongest (nearest) push this tick, for the diagnostic
 	for (const FOverlapResult& Overlap : Overlaps)
 	{
 		UPrimitiveComponent* Prim = Overlap.GetComponent();
@@ -321,17 +369,36 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			continue;  // skip degenerate (co-located) cases
 		}
 
+		// Step 6 -- the local peak overpressure at THIS body's distance sets the push magnitude.
+		const double R_m       = Dist_cm * 0.01;
+		const double Magnitude = ComputePathBImpulseMagnitude(
+			R_m, EffectiveCharge_kgTNT, ActiveProfile->VelocityGain, Falloff);
+		MaxMagnitude = FMath::Max(MaxMagnitude, Magnitude);
+
 		const FVector Dir = Delta / Dist_cm;
 		// AddForce is in Newtons; called every tick -> integrates as a sustained push over the blast.
 		Prim->AddForce(Dir * static_cast<float>(Magnitude), NAME_None, /*bAccelChange=*/ false);
 		++PushedCount;
+
+		// Step 5d -- one-frame line from epicenter to each pushed chunk; red (near, pushed hard) ->
+		// green (far). LifeTime -1 = single frame, so these do NOT accumulate -- unlike the per-break
+		// DrawDebugString (text), which was removed for crashing the editor at ~80 breaks/GC
+		// (see memory project-drawdebugstring-per-break-crash).
+		if (bDebugVisualization)
+		{
+			const float T = FMath::Clamp(Dist_cm / SearchRadius_cm, 0.0f, 1.0f);
+			DrawDebugLine(World, DetonationLocation, Prim->GetComponentLocation(),
+			              FColor((uint8)((1.0f - T) * 255.0f), (uint8)(T * 255.0f), 0),
+			              /*bPersistentLines=*/ false, /*LifeTime=*/ -1.0f, /*DepthPriority=*/ 0,
+			              /*Thickness=*/ 2.0f);
+		}
 	}
 
 	if (GEngine && bDrawDebugBlastRadius)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 4, /*Time=*/ 2.0f, FColor::Orange,
-			FString::Printf(TEXT("RX Path B (overlap): Found=%d  Pushed=%d  Mag=%.0f"),
-				Overlaps.Num(), PushedCount, Magnitude));
+			FString::Printf(TEXT("RX Path B (overlap): Found=%d  Pushed=%d  MaxMag=%.0f"),
+				Overlaps.Num(), PushedCount, MaxMagnitude));
 	}
 }
 
@@ -456,6 +523,7 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 			{
 				Burst->SetVariableVec3(TEXT("DebrisVelocity"), BreakEvent.Velocity);
 				Burst->SetVariableFloat(TEXT("ChunkMass"), static_cast<float>(BreakEvent.Mass));
+				Burst->SetVariableFloat(TEXT("DebugMode"), bDebugVisualization ? 1.0f : 0.0f);   // Step 5d
 			}
 		}
 	}
@@ -466,5 +534,9 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 			FString::Printf(TEXT("RX BREAK: bone %d  mass=%.1f kg  |v|=%.1f cm/s"),
 				BreakEvent.Index, BreakEvent.Mass, BreakEvent.Velocity.Size()));
 	}
+	// Step 5d note: a per-break DrawDebugString was removed -- one persistent text component per
+	// chunk (~80 per GC, x several seconds, x re-detonations) overwhelms the debug-text renderer and
+	// crashes the editor. Per-chunk physics is instead inspected via the aggregate shock-front circle
+	// (TickComponent) plus the existing on-screen Path-A/B summary counts.
 }
 
