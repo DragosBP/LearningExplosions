@@ -98,18 +98,6 @@ public:
 			  meta = (DisplayName = "Velocity Gain (Pa to m/s, calibrated)", ClampMin = "0.0"))
 	double VelocityGain = 1.0e-4;
 
-	/**
-	 * Pa -> dimensionless strain scalar for the Step 7 cluster-breaking dispatch
-	 * (Field_ExternalClusterStrain). Default 1.0e-2 makes Pso(Z~1) ~= 1 MPa produce a strain
-	 * ~10000 -- above typical GC DamageThreshold values (1000-10000) for close-in chunks, and
-	 * decays with R via Pso(Z) so far chunks fall below threshold and stay intact.
-	 *
-	 * Calibrated in Step 8 alongside VelocityGain, against actual pillar fracture behavior.
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration",
-			  meta = (DisplayName = "Strain Gain (Pa to dimensionless strain)", ClampMin = "0.0"))
-	double StrainGain = 1.0e-2;
-
 	// ===== Visual effects (Phase 2) =====
 
 	/**

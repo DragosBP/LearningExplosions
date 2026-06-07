@@ -6,7 +6,6 @@
 #include "ExplosionSolverComponent.h"
 #include "ExplosionTypes.h"
 #include "Field/BlastFieldNode_Friedlander.h"
-#include "Field/BlastFieldNode_Strain.h"
 #include "Field/FieldSystem.h"   // FFieldNodeBase::EFieldType
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
@@ -775,36 +774,6 @@ bool FRX_FieldNode_NewEvaluationGraphProducesNative::RunTest(const FString&)
 }
 
 // ===========================================================================
-// UBlastFieldNode_Strain (Step 7)
-// ===========================================================================
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FieldNode_StrainNode_NewEvaluationGraph,
-	"RealisticExplosions.Field.StrainNode_NewEvaluationGraph", RX_TEST_FLAGS)
-bool FRX_FieldNode_StrainNode_NewEvaluationGraph::RunTest(const FString&)
-{
-	// Sanity check: configure the UObject strain node, call NewEvaluationGraph, verify the
-	// native pointer is non-null and reports the correct scalar type (EField_Float). Mirrors
-	// the Step 6 Friedlander sanity test but for the scalar companion.
-	UBlastFieldNode_Strain* Node = NewObject<UBlastFieldNode_Strain>();
-	Node->DetonationLocation     = FVector(0.0, 0.0, 100.0);
-	Node->SimTime_s              = 0.005;
-	Node->EffectiveCharge_kgTNT  = 1.0;
-	Node->StrainGain             = 1.0e-2;
-
-	TArray<const UFieldNodeBase*> Nodes;
-	FFieldNodeBase* Native = Node->NewEvaluationGraph(Nodes);
-	TestNotNull(TEXT("Strain NewEvaluationGraph returns non-null native node"), Native);
-	if (Native)
-	{
-		TestEqual(TEXT("Strain native Type() == EField_Float"),
-			static_cast<int32>(Native->Type()),
-			static_cast<int32>(FFieldNodeBase::EFieldType::EField_Float));
-		delete Native;
-	}
-	return true;
-}
-
-// ===========================================================================
 // Normalized blast time (Phase 2 Step 5c)
 // ===========================================================================
 
@@ -902,6 +871,118 @@ bool FRX_PathB_PsoFalloffMonotonic::RunTest(const FString&)
 
 	// (c) still positive out at range.
 	TestTrue(TEXT("magnitude positive at 10 m"), Far > 0.0);
+	return true;
+}
+
+// ===========================================================================
+// Path B temporal Friedlander waveform (Phase 2 Step 7)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_PathB_WaveformSignChangesAcrossPhases,
+	"RealisticExplosions.Solver.PathB_WaveformSignChangesAcrossPhases", RX_TEST_FLAGS)
+bool FRX_PathB_WaveformSignChangesAcrossPhases::RunTest(const FString&)
+{
+	// Phase 2 Step 7 -- the signed Path B pressure must be 0 before the front arrives, positive in
+	// the Friedlander positive lobe, negative in the suction lobe, then 0 once the wave has passed.
+	// Sample times are derived from the library so the test stays valid if the formulas are retuned.
+	using ML = UExplosionMathLibrary;
+	const double R = 2.0;   // m
+	const double W = 1.0;   // kg TNT
+	const EBlastGeometry Geom = EBlastGeometry::FreeAir;
+	const EBlastNegativePhaseModel Model = EBlastNegativePhaseModel::Cubic;
+
+	const double Z      = ML::ScaledDistance(R, W);
+	const double Pso    = ML::PeakOverpressure(Z);
+	const double Ta     = ML::ArrivalTime(R, Pso);
+	const double Tplus  = ML::PositiveDuration(Z, W);
+	const double Tminus = ML::NegativeDuration(Z, W);
+
+	auto P = [&](double t)
+	{
+		return UExplosionSolverComponent::ComputePathBWaveformPressure(R, t, W, Geom, Model);
+	};
+
+	TestNearlyEqual(TEXT("0 before arrival"),        P(0.5 * Ta),                       0.0, 1e-9);
+	TestTrue(TEXT("positive in the positive lobe"),  P(Ta + 0.3 * Tplus) > 0.0);
+	TestTrue(TEXT("negative in the suction lobe"),   P(Ta + Tplus + 0.3 * Tminus) < 0.0);
+	TestNearlyEqual(TEXT("0 after the wave passes"), P(Ta + Tplus + 1.5 * Tminus),      0.0, 1e-9);
+
+	// Spatial falloff preserved (Step 6 coverage): the positive-lobe pressure shortly after arrival
+	// strictly decreases with distance.
+	auto PosLobe = [&](double r)
+	{
+		const double z  = ML::ScaledDistance(r, W);
+		const double ps = ML::PeakOverpressure(z);
+		const double ta = ML::ArrivalTime(r, ps);
+		const double tp = ML::PositiveDuration(z, W);
+		return UExplosionSolverComponent::ComputePathBWaveformPressure(r, ta + 0.1 * tp, W, Geom, Model);
+	};
+	const double P1 = PosLobe(1.0), P5 = PosLobe(5.0), P10 = PosLobe(10.0);
+	TestTrue(TEXT("positive-lobe pressure falls off with distance"), P1 > P5 && P5 > P10);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_NegativePhaseModelSelectable,
+	"RealisticExplosions.Solver.NegativePhaseModelSelectable", RX_TEST_FLAGS)
+bool FRX_Solver_NegativePhaseModelSelectable::RunTest(const FString&)
+{
+	// Phase 2 Step 7 -- the EBlastNegativePhaseModel switch must actually change the suction profile:
+	// at a time inside the negative phase, Cubic and ExtendedFriedlanderTeich both pull inward
+	// (pressure < 0) but with different magnitudes.
+	using ML = UExplosionMathLibrary;
+	const double R = 2.0, W = 1.0;
+	const EBlastGeometry Geom = EBlastGeometry::FreeAir;
+
+	const double Z      = ML::ScaledDistance(R, W);
+	const double Pso    = ML::PeakOverpressure(Z);
+	const double Ta     = ML::ArrivalTime(R, Pso);
+	const double Tplus  = ML::PositiveDuration(Z, W);
+	const double Tminus = ML::NegativeDuration(Z, W);
+	const double TSuction = Ta + Tplus + 0.3 * Tminus;
+
+	const double Cubic = UExplosionSolverComponent::ComputePathBWaveformPressure(
+		R, TSuction, W, Geom, EBlastNegativePhaseModel::Cubic);
+	const double Teich = UExplosionSolverComponent::ComputePathBWaveformPressure(
+		R, TSuction, W, Geom, EBlastNegativePhaseModel::ExtendedFriedlanderTeich);
+
+	TestTrue(TEXT("Cubic model suction is negative"), Cubic < 0.0);
+	TestTrue(TEXT("Teich model suction is negative"), Teich < 0.0);
+	TestTrue(TEXT("the two negative-phase models give different suction"),
+		FMath::Abs(Cubic - Teich) > 1.0);
+	return true;
+}
+
+// ===========================================================================
+// GC radial launch impulse (Phase 2 Step 7b)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_RadialImpulse_StrengthFalloffAndGain,
+	"RealisticExplosions.Solver.RadialImpulse_StrengthFalloffAndGain", RX_TEST_FLAGS)
+bool FRX_RadialImpulse_StrengthFalloffAndGain::RunTest(const FString&)
+{
+	// Phase 2 Step 7b -- the radial launch impulse applied to crumbled GC chunks is the analytical
+	// positive specific impulse i+(Z) * VelocityGain. Closer chunks must be launched harder, and
+	// VelocityGain must scale the launch linearly (that is the knob the user turns).
+	using S = UExplosionSolverComponent;
+	const double W = 1.0;
+	const EBlastGeometry G = EBlastGeometry::FreeAir;
+	const double VGain = 2.5;
+
+	// Strictly decreasing with distance (near chunks launched harder than far).
+	const double S1  = S::ComputeRadialImpulseStrength(1.0,  W, G, VGain);
+	const double S5  = S::ComputeRadialImpulseStrength(5.0,  W, G, VGain);
+	const double S10 = S::ComputeRadialImpulseStrength(10.0, W, G, VGain);
+	const double S20 = S::ComputeRadialImpulseStrength(20.0, W, G, VGain);
+	TestTrue(TEXT("launch impulse falls off with distance (1>5>10>20 m)"),
+		S1 > S5 && S5 > S10 && S10 > S20);
+
+	// Scales linearly with VelocityGain (the user's knob).
+	const double A = S::ComputeRadialImpulseStrength(2.0, W, G, 1.0);
+	const double B = S::ComputeRadialImpulseStrength(2.0, W, G, 3.0);
+	TestNearlyEqual(TEXT("strength is linear in VelocityGain"), B, 3.0 * A, FMath::Abs(A) * 1e-9);
+
+	// Positive and well-defined.
+	TestTrue(TEXT("launch impulse positive"), A > 0.0);
 	return true;
 }
 

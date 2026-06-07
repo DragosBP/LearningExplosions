@@ -6,7 +6,6 @@
 #include "ExplosionMathLibrary.h"
 #include "ExplosionProfile.h"
 #include "Field/BlastFieldNode_Friedlander.h"   // Step 6 -- the proper Pso(R,t) field node
-#include "Field/BlastFieldNode_Strain.h"        // Step 7 -- scalar strain field for cluster breaking
 #include "Field/FieldSystem.h"                  // FFieldSystemCommand, EFieldPhysicsType
 #include "DrawDebugHelpers.h"
 #include "Components/PrimitiveComponent.h"  // AddForce, IsSimulatingPhysics, GetComponentLocation
@@ -53,11 +52,6 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	if (!FriedlanderNode)
 	{
 		FriedlanderNode = NewObject<UBlastFieldNode_Friedlander>(this);
-	}
-	// Step 7 -- same lazy-allocate pattern for the strain field companion.
-	if (!StrainNode)
-	{
-		StrainNode = NewObject<UBlastFieldNode_Strain>(this);
 	}
 
 	// Step 7 -- bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
@@ -270,9 +264,80 @@ double UExplosionSolverComponent::ComputePathBImpulseMagnitude(
 {
 	// Phase 2 Step 6 -- the local peak overpressure sets the push magnitude, so near bodies get
 	// driven far harder than far ones. Kinney-Graham Pso(Z), Z = Hopkinson-Cranz scaled distance.
+	// Retained as a tested building block; the LIVE Path B now uses ComputePathBWaveformPressure
+	// (Step 7), which adds the positive-then-suction temporal Friedlander signature.
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
 	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 	return Pso * VelocityGain * TimeFalloff;
+}
+
+double UExplosionSolverComponent::ComputePathBWaveformPressure(
+	double Distance_m, double TimeSinceDetonation_s, double ChargeMass_kgTNT,
+	EBlastGeometry Geometry, EBlastNegativePhaseModel Model)
+{
+	// Phase 2 Step 7 -- the full per-body blast pressure signature, sampled at this body's own
+	// arrival time. INCIDENT wave: the Karlos R1 reflected polynomial is unstable for Z < 2, but the
+	// incident branch is well-conditioned (memory project-karlos-r1-reflected-instability).
+	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
+	{
+		return 0.0;
+	}
+
+	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
+	const double Ta  = UExplosionMathLibrary::ArrivalTime(Distance_m, Pso);
+	const double Tau = TimeSinceDetonation_s - Ta;   // time since the front reached this body
+	if (Tau < 0.0)
+	{
+		return 0.0;   // wave has not arrived here yet
+	}
+
+	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
+
+	if (Model == EBlastNegativePhaseModel::ExtendedFriedlanderTeich)
+	{
+		// Single smooth curve spans both phases (naturally negative past T+).
+		return UExplosionMathLibrary::ExtendedFriedlanderTeich(Tau, Pso, Tplus, Z);
+	}
+
+	// Cubic (default): Friedlander positive lobe, then the Granstrom/Rigby cubic suction lobe.
+	if (Tau <= Tplus)
+	{
+		const double b = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
+		return UExplosionMathLibrary::FriedlanderPressure(Tau, Pso, Tplus, b);
+	}
+
+	const double TAfter = Tau - Tplus;
+	const double Tminus = UExplosionMathLibrary::NegativeDuration(Z, ChargeMass_kgTNT);
+	if (TAfter > Tminus)
+	{
+		return 0.0;   // negative phase complete -> wave has fully passed this body
+	}
+	const double Pmin = UExplosionMathLibrary::PeakUnderpressure(Z);
+	return UExplosionMathLibrary::NegativePhasePressureCubic(TAfter, Pmin, Tminus);
+}
+
+double UExplosionSolverComponent::ComputeRadialImpulseStrength(
+	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain)
+{
+	// Phase 2 Step 7b -- launch impulse for crumbled GC chunks = the analytical positive specific
+	// impulse i+(Z) (integral of the Friedlander positive lobe) times VelocityGain, which lumps the
+	// exposed-area / coupling factor (calibrated in Step 11). Incident wave (well-conditioned).
+	//
+	// POSITIVE impulse ONLY (deliberate): the negative-phase suction on an already-separating fragment
+	// is second-order, and our only empirical i- (Rigby) is reflected-hemispherical basis -- subtracting
+	// it from the incident i+ overcounts (~3x at Z=1) and would zero the launch. A proper incident-basis
+	// net (e.g. integrating the Teich negative tail) is a Phase 3+ refinement. See plan Step 7b.
+	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
+	{
+		return 0.0;
+	}
+	const double Z     = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
+	const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z);
+	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
+	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
+	const double iPlus = UExplosionMathLibrary::PositiveImpulse(Pso, Tplus, b);
+	return iPlus * VelocityGain;
 }
 
 void UExplosionSolverComponent::DispatchFriedlanderField()
@@ -318,16 +383,11 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		return;
 	}
 
-	// Step 5's visible-motion fallback, upgraded in Step 6 to a physically-motivated SPATIAL falloff:
-	// each overlapping body is pushed by the LOCAL peak overpressure Pso(Z(R)) (Kinney-Graham), so
-	// near bodies fly far harder than far ones. Works on any UPrimitiveComponent with Simulate
-	// Physics ticked. Falloff is the per-tick (linear-in-time) taper applied to every body.
-	const double Falloff = FMath::Clamp(1.0 - (SimTime_s / MaxBlastDuration_s), 0.0, 1.0);
-	if (Falloff <= 0.0)
-	{
-		return;
-	}
-
+	// Step 5's visible-motion fallback, now (Steps 6 + 7) a physically-motivated SPATIO-TEMPORAL
+	// blast load: each overlapping body is pushed by the LOCAL Friedlander pressure at its distance
+	// and the current sim time -- spatial Pso(Z(R)) falloff AND the positive-then-suction time
+	// signature. Works on any UPrimitiveComponent with Simulate Physics ticked. The per-body pressure
+	// is 0 before the front arrives and after it passes, so no global linear time taper is needed.
 	UWorld* World = GetWorld();
 	if (!World)
 	{
@@ -362,6 +422,14 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			continue;
 		}
 
+		// Step 7b -- Geometry Collections are launched by a radial blast IMPULSE at crumble time
+		// (DispatchStrainField): radial-per-chunk and frame-rate-robust. Skip them here so Path B's
+		// per-tick uniform AddForce doesn't also drive the GC bluntly (non-radially) / doubly.
+		if (Prim->IsA<UGeometryCollectionComponent>())
+		{
+			continue;
+		}
+
 		const FVector Delta = Prim->GetComponentLocation() - DetonationLocation;
 		const float Dist_cm = Delta.Size();
 		if (Dist_cm < 1.0f)
@@ -369,14 +437,17 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			continue;  // skip degenerate (co-located) cases
 		}
 
-		// Step 6 -- the local peak overpressure at THIS body's distance sets the push magnitude.
+		// Step 7 -- the full signed Friedlander blast pressure at THIS body's distance and the current
+		// sim time (positive = outward push on the front, negative = inward suction afterwards).
 		const double R_m       = Dist_cm * 0.01;
-		const double Magnitude = ComputePathBImpulseMagnitude(
-			R_m, EffectiveCharge_kgTNT, ActiveProfile->VelocityGain, Falloff);
-		MaxMagnitude = FMath::Max(MaxMagnitude, Magnitude);
+		const double Pressure  = ComputePathBWaveformPressure(
+			R_m, SimTime_s, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->NegativePhaseModel);
+		const double Magnitude = Pressure * ActiveProfile->VelocityGain;   // signed force scale
+		MaxMagnitude = FMath::Max(MaxMagnitude, FMath::Abs(Magnitude));
 
 		const FVector Dir = Delta / Dist_cm;
-		// AddForce is in Newtons; called every tick -> integrates as a sustained push over the blast.
+		// AddForce is in Newtons; called every tick -> integrates the per-tick waveform sample into a
+		// physical impulse (outward over the positive phase, inward over the negative phase).
 		Prim->AddForce(Dir * static_cast<float>(Magnitude), NAME_None, /*bAccelChange=*/ false);
 		++PushedCount;
 
@@ -450,6 +521,17 @@ void UExplosionSolverComponent::DispatchStrainField()
 		if (SimTime_s >= Ta)
 		{
 			GC->CrumbleActiveClusters();
+
+			// Step 7b -- launch the freed chunks with a radial blast IMPULSE (engine's own GC blast
+			// API). Strength = analytical positive specific impulse i+(Z) * VelocityGain (the gain
+			// lumps exposed-area / coupling). RIF_Constant -> each chunk gets a radially-outward
+			// impulse from the detonation; bVelChange=false -> mass-scaled (heavier chunks move less).
+			// A single impulse (not a per-tick force) -> frame-rate-robust, unlike the ms-scale wave.
+			const double Strength = ComputeRadialImpulseStrength(R_m, W, BurstGeometry, ActiveProfile->VelocityGain);
+			GC->AddRadialImpulse(DetonationLocation, /*Radius (unused for Constant)*/ 0.0f,
+			                     static_cast<float>(Strength), ERadialImpulseFalloff::RIF_Constant,
+			                     /*bVelChange=*/ false);
+
 			CrumbledGCs.Add(GC);
 			++NewlyCrumbled;
 		}

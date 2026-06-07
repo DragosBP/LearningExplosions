@@ -9,7 +9,6 @@
 
 class UExplosionProfile;
 class UBlastFieldNode_Friedlander;
-class UBlastFieldNode_Strain;
 class UGeometryCollectionComponent;
 class UNiagaraComponent;
 struct FChaosBreakEvent;
@@ -72,6 +71,26 @@ public:
 	static double ComputePathBImpulseMagnitude(double Distance_m, double ChargeMass_kgTNT,
 	                                           double VelocityGain, double TimeFalloff);
 
+	/**
+	 * Phase 2 Step 7 -- signed Path B blast pressure (Pa) at distance R and sim time t for charge W:
+	 * the modified Friedlander positive lobe on arrival, then the selected negative-phase model
+	 * (Cubic default / ExtendedFriedlanderTeich). Positive = outward push, negative = inward suction;
+	 * 0 before the front arrives and after the wave has passed. Static + pure. This is what the live
+	 * Path B uses; ComputePathBImpulseMagnitude above is the retained Step 6 spatial-only milestone.
+	 */
+	static double ComputePathBWaveformPressure(double Distance_m, double TimeSinceDetonation_s,
+	                                           double ChargeMass_kgTNT, EBlastGeometry Geometry,
+	                                           EBlastNegativePhaseModel Model);
+
+	/**
+	 * Phase 2 Step 7b -- radial launch impulse magnitude (N.s, scaled by VelocityGain) applied to a
+	 * crumbled Geometry Collection's chunks: the analytical positive-phase specific impulse i+(Z)
+	 * (area under the Friedlander positive lobe) times VelocityGain, which lumps the exposed-area /
+	 * coupling factor (calibrated in Step 11). Static + pure for testing. Incident wave.
+	 */
+	static double ComputeRadialImpulseStrength(double Distance_m, double ChargeMass_kgTNT,
+	                                           EBlastGeometry Geometry, double VelocityGain);
+
 	// ===== Solver settings =====
 
 	/** Active duration of the placeholder dispatch (seconds). After this, bActive flips false. */
@@ -128,10 +147,11 @@ protected:
 	void DispatchFriedlanderField();
 
 	/**
-	 * Path A2 (Step 7) -- builds an FBlastFieldGraph_Strain scalar node and dispatches it with
-	 * Field_ExternalClusterStrain. The solver applies MAX(current, dispatched) to each clustered
-	 * particle's external strain; when accumulated strain exceeds the cluster's DamageThreshold,
-	 * Chaos breaks the cluster. Gating by SimTime >= Ta(R) gives "chunks break as wave passes".
+	 * Path A2 -- wave-arrival-timed cluster crumbling + fragment launch. For each nearby Geometry
+	 * Collection, once SimTime crosses the analytical arrival time Ta(R), calls CrumbleActiveClusters()
+	 * to break it and AddRadialImpulse() to throw the freed chunks (Step 7b). NOTE: despite the legacy
+	 * name, this uses NO strain field -- Field_ExternalClusterStrain was a verified dead end on UE 5.7
+	 * Linux Chaos (see the body comment / memory project-field-strain-dispatch-dead-end).
 	 */
 	void DispatchStrainField();
 
@@ -169,10 +189,6 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TObjectPtr<UBlastFieldNode_Friedlander> FriedlanderNode;
-
-	/** Step 7 companion to FriedlanderNode -- same lifetime pattern, scalar strain field instead. */
-	UPROPERTY(Transient)
-	TObjectPtr<UBlastFieldNode_Strain> StrainNode;
 
 	/**
 	 * Phase 2 Step 3 -- the spawned shockwave shell Niagara component, held (bAutoDestroy=false)
