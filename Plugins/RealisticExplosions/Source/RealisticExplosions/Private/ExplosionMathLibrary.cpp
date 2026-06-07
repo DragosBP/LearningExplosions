@@ -46,7 +46,7 @@ namespace
 
 	// ----- Table 1: Spherical free-air burst, REFLECTED -----
 	//
-	// KNOWN ISSUE -- numerical instability in R1 Reflected polynomial:
+	// KNOWN ISSUE (SCOPED FIX -- Step 12) -- numerical instability in R1 Reflected polynomial:
 	//
 	// The coefficients below match Karlos 2016 Table 1, column 2, exactly (verified against the
 	// published PDF). However the degree-13 fit with K1 = -2.1578 (~2x the magnitude of the K1
@@ -59,15 +59,16 @@ namespace
 	// Paper-quoted continuity check: b(2.0-, FreeAir, Reflected) = 3.70, b(2.0+) = 3.69. Our R2
 	// Reflected polynomial reproduces 3.69 correctly; only R1 Reflected is broken.
 	//
-	// Test coverage: ExplosionMathLibraryTests.cpp::FRX_Karlos_Boundary_SphericalReflected logs
-	// the R1 output for regression tracking but only asserts on R2.
+	// SCOPED FIX (Step 12): DecayCoefficient() no longer evaluates this R1 polynomial. For free-air
+	// reflected Z < 2.0 it HOLDS b at the stable R2-Reflected boundary value (~3.69, matching the
+	// paper's quoted 3.70) -- a conservative, Karlos-cited near-field approximation. The coefficients
+	// are retained for reference. FRX_Karlos_Boundary_SphericalReflected now HARD-asserts the held
+	// value; FRX_Karlos_ReflectedNeverUnderflows guards against any underflow.
 	//
-	// TODO (Phase 2): replace with Kingery-Bulmash 1984 reflected polynomials -- KB is the
-	// underlying dataset Karlos was fitting against, and KB's polynomial form has better
-	// numerical conditioning. This is needed for damage-on-target calculations in the bridge /
-	// bunker scenes anyway. Until then, callers who specifically need reflected b for Z < 2.0
-	// should use DecayCoefficientFromImpulse() with a reflected Pso (computed from incident Pso
-	// times a reflection coefficient).
+	// FUTURE (Phase 2D): replace with Kingery-Bulmash 1984 reflected pressure + impulse polynomials
+	// (the underlying dataset Karlos fitted, better-conditioned) for a true near-field reflected b,
+	// once reflected structural loading drives live damage. Needs careful real-coefficient sourcing
+	// (Swisdak 1994) + geometry-basis handling (KB hemispherical-surface vs our free-air-spherical).
 	constexpr double K0_S_Ref_R1 = -1.19297;
 	constexpr double K1_S_Ref_R1 = -2.1578;
 	constexpr double C_S_Ref_R1[14] = {
@@ -280,8 +281,13 @@ double UExplosionMathLibrary::DecayCoefficient(double Z, EBlastGeometry Geometry
 		{
 			if (Z < Z_BOUNDARY_SPHERICAL)
 			{
-				K0 = K0_S_Ref_R1; K1 = K1_S_Ref_R1;
-				Y  = EvalPoly(K0 + K1 * T, C_S_Ref_R1);
+				// Step 12 -- the Karlos R1-Reflected polynomial is numerically ill-conditioned here
+				// (underflows to ~0; see the KNOWN ISSUE note above). Per the paper's own quoted
+				// continuity value b(2.0-,reflected)=3.70, HOLD b at the stable R2-Reflected boundary
+				// value (R2 evaluated at Z=2.0 -> ~3.69) through this near-field region until
+				// Kingery-Bulmash is embedded (Phase 2D). Conservative + Karlos-cited.
+				const double Tb = FMath::LogX(10.0, Z_BOUNDARY_SPHERICAL);  // log10(2.0)
+				Y = EvalPoly(K0_S_Ref_R2 + K1_S_Ref_R2 * Tb, C_S_Ref_R2);
 			}
 			else
 			{
@@ -321,7 +327,9 @@ double UExplosionMathLibrary::DecayCoefficient(double Z, EBlastGeometry Geometry
 		}
 	}
 
-	return FMath::Pow(10.0, Y);
+	// Step 12 -- wide defensive clamp: catches any future polynomial underflow/overflow without
+	// masking normal values (physical b is ~[1, 6]).
+	return FMath::Clamp(FMath::Pow(10.0, Y), 0.01, 50.0);
 }
 
 double UExplosionMathLibrary::PositiveImpulse(double Pso, double Tplus, double b)

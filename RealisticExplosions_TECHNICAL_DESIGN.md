@@ -558,11 +558,14 @@ PHASE 2 -- Niagara VFX + heat + realism passes  [IN PROGRESS]
   10. Per-cluster wave-arrival crumble timing (smooth single-GC sweep).        [DEFERRED -> Phase 2D, high risk]
   11. Calibration: first-principles impulse-momentum launch model.                                 [DONE]
       VelocityGain == effective loaded area; v = i+(Z)*A_eff/mass. See "Calibration & validation" below.
-  12. Kingery-Bulmash (1984) near-field reflected fix (replaces the unstable Karlos   [PLANNED]
-      R1-Reflected branch; convert the regression marker to a hard assertion).
+  12. Karlos R1-reflected instability: SCOPED fix -- bypass the ill-conditioned R1       [DONE]
+      polynomial, HOLD b at the stable R2 boundary value (~3.70) for free-air reflected
+      Z<2 + a defensive return clamp; the regression marker is now a HARD assertion.
+      (Full Kingery-Bulmash near-field reflected -> Phase 2D.)
 
 Test count progression: Phase 1 baseline 32 -> ... -> 36 (Step 5) -> 37 (5c) -> 38 (5d) -> 39 (6) ->
-41 (7) -> 42 (7b) -> 41 (7b cleanup removed the strain-node test) -> 45 (8) -> 46 (9) -> 47 (11).
+41 (7) -> 42 (7b) -> 41 (7b cleanup removed the strain-node test) -> 45 (8) -> 46 (9) -> 47 (11) ->
+48 (12).
 
 CALIBRATION & VALIDATION (Step 11). The chunk launch uses the IMPULSE-MOMENTUM theorem: an object
 from rest reaches v = J/m, and for a blast the impulse J = specific impulse i+ * effective loaded
@@ -625,7 +628,7 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
     positive impulse only.
 
   - PER-CHUNK DrawDebugString crashes the editor (~80 persistent text components per GC) -- removed;
-    use the aggregate shock-front circle + per-chunk force lines instead.
+    use the aggregate shock-front circl![alt text](image.png)e + per-chunk force lines instead.
 
   - ENVIRONMENT (this machine): NVIDIA 595.71.05 open kernel module + GTX 1660 causes UE Vulkan
     present crashes (Xid 109); Secure Boot rejects DKMS modules (use Canonical-signed precompiled

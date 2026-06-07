@@ -259,26 +259,33 @@ bool FRX_Karlos_Boundary_SphericalReflected::RunTest(const FString&)
 {
 	// Karlos 2016 quotes verbatim: b(2.0-) = 3.70, b(2.0+) = 3.69 for spherical free-air reflected.
 	//
-	// KNOWN ISSUE: the Region 1 polynomial (R1 Reflected, Karlos Table 1) is numerically unstable
-	// when evaluated near its upper U boundary -- the 13-degree fit with K1 = -2.1578 (~2x bigger
-	// magnitude than the other K1 values in the table) has coefficients large enough that the
-	// paper's 5-decimal-place precision can't keep the alternating-sign cancellation accurate.
-	// Result: DecayCoefficient(Z=1.999, FreeAir, Reflected) underflows to ~0 instead of returning
-	// the paper's quoted 3.70. We therefore log-only the R1 result for regression tracking and
-	// only assert on R2 (which works correctly). Slated for proper fix in Phase 2 via embedding
-	// Kingery-Bulmash 1984 reflected polynomials, which Karlos was fitting against and which give
-	// the same curve with better numerical conditioning. See ExplosionMathLibrary.cpp R1 Ref TODO.
+	// Step 12 scoped fix: the Region 1 reflected polynomial is numerically ill-conditioned near its
+	// upper U boundary (5-decimal precision -> alternating-sign cancellation -> underflow to ~0).
+	// DecayCoefficient() now HOLDS b at the stable R2-Reflected boundary value (~3.69) through Z < 2.0
+	// instead of evaluating R1. So the near-field reflected value is now well-defined, and we HARD-
+	// assert it against the paper's quoted 3.70 (continuous with R2). Full Kingery-Bulmash near-field
+	// reflected -> Phase 2D.
 	const double Bminus = UExplosionMathLibrary::DecayCoefficient(1.999, EBlastGeometry::FreeAir, EWaveTarget::Reflected);
 	const double Bplus  = UExplosionMathLibrary::DecayCoefficient(2.001, EBlastGeometry::FreeAir, EWaveTarget::Reflected);
 
-	AddInfo(FString::Printf(
-		TEXT("R1 Reflected polynomial at Z=1.999 returned %g; paper anchor is 3.70 "
-		     "(known numerical instability; not asserted). If this value becomes ~3.70 in the future, "
-		     "convert this AddInfo back to TestNearlyEqual against 3.70."),
-		Bminus));
-
-	// R2 Reflected works correctly -- keep this as the live assertion.
+	TestNearlyEqual(TEXT("Karlos b(2.0-, FreeAir, Reflected) ~ 3.70 (boundary-held, was underflow)"), Bminus, 3.70, 0.10);
 	TestNearlyEqual(TEXT("Karlos b(2.0+, FreeAir, Reflected) ~ 3.69"), Bplus, 3.69, 0.10);
+	TestTrue(TEXT("continuity across Z=2.0 reflected boundary"), FMath::Abs(Bminus - Bplus) < 0.1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Karlos_ReflectedNeverUnderflows,
+	"RealisticExplosions.Math.Wave.Karlos_ReflectedNeverUnderflows", RX_TEST_FLAGS)
+bool FRX_Karlos_ReflectedNeverUnderflows::RunTest(const FString&)
+{
+	// Step 12 -- the free-air reflected b across the formerly-broken R1 region (Z in [0.4, 2.0)) must
+	// now be finite and physically plausible everywhere (was underflowing to ~0). Boundary-held.
+	for (double Z = 0.4; Z < 2.0; Z += 0.05)
+	{
+		const double b = UExplosionMathLibrary::DecayCoefficient(Z, EBlastGeometry::FreeAir, EWaveTarget::Reflected);
+		TestTrue(*FString::Printf(TEXT("reflected b finite at Z=%.2f"), Z), FMath::IsFinite(b));
+		TestTrue(*FString::Printf(TEXT("reflected b plausible (1..10) at Z=%.2f: %g"), Z, b), b > 1.0 && b < 10.0);
+	}
 	return true;
 }
 
