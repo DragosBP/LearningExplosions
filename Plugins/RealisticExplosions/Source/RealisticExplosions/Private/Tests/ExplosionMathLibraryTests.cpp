@@ -9,6 +9,7 @@
 #include "Field/FieldSystem.h"   // FFieldNodeBase::EFieldType
 #include "Voxel/ExplosionVoxelGrid.h"     // Phase 3 Step 1
 #include "Voxel/AcousticFDTDSolver.h"     // Phase 3 Step 2
+#include "Voxel/VoxelizeScene.h"          // Phase 3 Step 5
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
 // EngineFilter places them in the "Engine" category of the Session Frontend Automation tab.
@@ -1415,6 +1416,131 @@ bool FRX_FDTD_AbsorbingBoundary::RunTest(const FString&)
 	TestTrue(*FString::Printf(TEXT("absorbing dissipates (%.3g < 0.2)"), Absorbing), Absorbing < 0.2);
 	TestTrue(*FString::Printf(TEXT("absorbing << rigid (%.3g < 0.3*%.3g)"), Absorbing, Rigid),
 		Absorbing < 0.3 * Rigid);
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 4 -- hybrid source coupling (analytical wave -> voxel grid)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Hybrid_AnalyticalSourceArrival,
+	"RealisticExplosions.Voxel.Hybrid_AnalyticalSourceArrival", RX_TEST_FLAGS)
+bool FRX_Hybrid_AnalyticalSourceArrival::RunTest(const FString&)
+{
+	// Drive a soft source with the analytical incident Friedlander positive lobe; the wave must
+	// propagate at the acoustic speed -> a probe at radius R registers a POSITIVE front at ~R/c.
+	const double c = 343.0, rho = 1.225;
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 64, 64, 64);
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+
+	const FIntVector Center(32, 32, 32);
+	const int32 Rcells = 20;                 // probe at d = 2 m
+	const FIntVector Probe(32 + Rcells, 32, 32);
+
+	const double W = 1.0, Rref = 1.0;
+	const double Z     = UExplosionMathLibrary::ScaledDistance(Rref, W);
+	const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z);
+	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, W);
+	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, EBlastGeometry::FreeAir, EWaveTarget::Incident);
+
+	const int32 NSteps = 110;
+	TArray<float> Rec; Rec.Reserve(NSteps);
+	for (int32 n = 0; n < NSteps; ++n)
+	{
+		const double t = n * S.dt_s;
+		const double s = (t <= Tplus) ? UExplosionMathLibrary::FriedlanderPressure(t, Pso, Tplus, b) : 0.0;
+		S.AddSoftSource(Center, 1.5, static_cast<float>(s));
+		S.Step();
+		Rec.Add(S.SamplePressure(Probe.X, Probe.Y, Probe.Z));
+	}
+
+	float Pmax = 0.0f;
+	for (const float V : Rec) { Pmax = FMath::Max(Pmax, FMath::Abs(V)); }
+	TestTrue(*FString::Printf(TEXT("probe registered a signal (Pmax=%.3g)"), Pmax), Pmax > 1.0e-3f);
+
+	int32 Arrival = -1;
+	for (int32 n = 0; n < NSteps; ++n) { if (Rec[n] > 0.2f * Pmax) { Arrival = n; break; } }
+	TestTrue(TEXT("positive Friedlander front detected"), Arrival >= 0);
+	if (Arrival >= 0)
+	{
+		const double ArrivalT  = (Arrival + 1) * S.dt_s;
+		const double ExpectedT = (Rcells * 0.1) / c;     // d / c (acoustic propagation)
+		TestTrue(*FString::Printf(TEXT("arrival ~ R/c (meas %.4g s, exp %.4g s)"), ArrivalT, ExpectedT),
+			FMath::Abs(ArrivalT - ExpectedT) <= 0.25 * ExpectedT);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Hybrid_SphericalDecay,
+	"RealisticExplosions.Voxel.Hybrid_SphericalDecay", RX_TEST_FLAGS)
+bool FRX_Hybrid_SphericalDecay::RunTest(const FString&)
+{
+	// A 3D monopole's first-pass peak must follow the acoustic far-field 1/r law (peak * r ~ const) --
+	// the regime where the hybrid matches the blast far-field.
+	const double c = 343.0, rho = 1.225;
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 64, 64, 64);
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+
+	const FIntVector Center(32, 32, 32);
+	const int32 R1 = 12, R2 = 24;
+	float Peak1 = 0.0f, Peak2 = 0.0f;
+	for (int32 n = 0; n < 120; ++n)
+	{
+		const double Tg = FMath::Exp(-0.5 * FMath::Square((n - 8) / 3.0));   // brief temporal pulse
+		S.AddSoftSource(Center, 2.0, static_cast<float>(Tg));
+		S.Step();
+		Peak1 = FMath::Max(Peak1, FMath::Abs(S.SamplePressure(32 + R1, 32, 32)));
+		Peak2 = FMath::Max(Peak2, FMath::Abs(S.SamplePressure(32 + R2, 32, 32)));
+	}
+	TestTrue(*FString::Printf(TEXT("both probes got signal (%.3g, %.3g)"), Peak1, Peak2),
+		Peak1 > 1.0e-4f && Peak2 > 1.0e-4f);
+
+	const double E1 = static_cast<double>(Peak1) * R1;   // peak * r ~ const for 1/r decay
+	const double E2 = static_cast<double>(Peak2) * R2;
+	TestTrue(*FString::Printf(TEXT("1/r far-field decay (peak*r: %.3g vs %.3g)"), E1, E2),
+		FMath::Abs(E1 - E2) <= 0.35 * E1);
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 5 -- scene voxelization (rasterize geometry into the solid mask)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Voxel_RasterizeSolidMask,
+	"RealisticExplosions.Voxel.RasterizeSolidMask", RX_TEST_FLAGS)
+bool FRX_Voxel_RasterizeSolidMask::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+
+	// 10^3 grid, dx = 10 cm -> cell centres at (i+0.5)*10 = 5,15,...,95.
+	FExplosionVoxelGrid G;
+	G.Init(FVector::ZeroVector, 10.0, 10, 10, 10);
+
+	// AABB [22,58] catches centres 25,35,45,55 -> i in {2,3,4,5} per axis -> 4^3 = 64 solid cells.
+	const FBox Box(FVector(22.0), FVector(58.0));
+	TArray<uint8> Solid;
+	RasterizeSolidMask(G, Solid, [&Box](const FVector& C) { return Box.IsInside(C); });
+
+	int32 Count = 0;
+	for (const uint8 S : Solid) { Count += (S != 0) ? 1 : 0; }
+	TestEqual(TEXT("AABB solid count == 4^3"), Count, 64);
+
+	TestTrue(TEXT("centre cell solid (3,3,3)"), Solid[G.Index(3, 3, 3)] != 0);
+	TestTrue(TEXT("edge-of-box cell solid (2,3,5)"), Solid[G.Index(2, 3, 5)] != 0);
+	TestTrue(TEXT("outside cell air (0,0,0)"), Solid[G.Index(0, 0, 0)] == 0);
+	TestTrue(TEXT("outside cell air (9,9,9)"), Solid[G.Index(9, 9, 9)] == 0);
+	TestTrue(TEXT("just-outside cell air (1,3,3)"), Solid[G.Index(1, 3, 3)] == 0);
+
+	// Empty / full predicates.
+	TArray<uint8> AllAir;
+	RasterizeSolidMask(G, AllAir, [](const FVector&) { return false; });
+	int32 AirCount = 0; for (const uint8 S : AllAir) { AirCount += (S != 0) ? 1 : 0; }
+	TestEqual(TEXT("empty predicate -> 0 solid"), AirCount, 0);
+
+	TArray<uint8> AllSolid;
+	RasterizeSolidMask(G, AllSolid, [](const FVector&) { return true; });
+	int32 SolidCount = 0; for (const uint8 S : AllSolid) { SolidCount += (S != 0) ? 1 : 0; }
+	TestEqual(TEXT("full predicate -> all cells solid"), SolidCount, G.NumCells());
 	return true;
 }
 

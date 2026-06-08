@@ -184,6 +184,33 @@ double FAcousticFDTDSolver::AcousticEnergy() const
 	return E;
 }
 
+void FAcousticFDTDSolver::AddSoftSource(const FIntVector& Center, double SigmaCells, float Amplitude)
+{
+	// Additive (soft / transparent) Gaussian blob. Sources: Schneider, "Understanding the FDTD Method"
+	// (soft vs hard); Sheaffer & Fazenda (2012) DAFx (additive source agrees with analytic solutions).
+	const double Sigma   = FMath::Max(SigmaCells, 0.25);
+	const int32  Radius  = FMath::Max(1, FMath::CeilToInt(3.0 * Sigma));
+	const double TwoS2   = 2.0 * Sigma * Sigma;
+
+	for (int32 dk = -Radius; dk <= Radius; ++dk)
+	for (int32 dj = -Radius; dj <= Radius; ++dj)
+	for (int32 di = -Radius; di <= Radius; ++di)
+	{
+		const int32 i = Center.X + di, j = Center.Y + dj, k = Center.Z + dk;
+		if (!Grid.InBounds(i, j, k))
+		{
+			continue;
+		}
+		const int32 Idx = Grid.Index(i, j, k);
+		if (Solid[Idx] != 0)
+		{
+			continue;
+		}
+		const double R2 = static_cast<double>(di * di + dj * dj + dk * dk);
+		Pressure[Idx] += Amplitude * static_cast<float>(FMath::Exp(-R2 / TwoS2));
+	}
+}
+
 float FAcousticFDTDSolver::MaxAbsPressure() const
 {
 	float Max = 0.0f;

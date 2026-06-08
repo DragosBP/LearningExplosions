@@ -842,7 +842,7 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 		}
 	}
 
-	if (GEngine && bDrawDebugBlastRadius)
+	if (GEngine && bDrawPerChunkBreakInfo)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ -1, /*Time=*/ 3.0f, FColor::Purple,
 			FString::Printf(TEXT("RX BREAK: bone %d  mass=%.1f kg  |v|=%.1f cm/s"),

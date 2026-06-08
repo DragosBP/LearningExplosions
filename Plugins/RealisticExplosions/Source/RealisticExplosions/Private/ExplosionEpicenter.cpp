@@ -5,6 +5,7 @@
 
 #include "ExplosionProfile.h"
 #include "ExplosionSolverComponent.h"
+#include "ExplosionAcousticSolverComponent.h"
 #include "Engine/Engine.h"            // GEngine (on-screen diagnostic messages)
 #include "Engine/World.h"
 #include "CollisionQueryParams.h"
@@ -16,6 +17,11 @@ AExplosionEpicenter::AExplosionEpicenter()
 
 	Solver = CreateDefaultSubobject<UExplosionSolverComponent>(TEXT("Solver"));
 	SetRootComponent(Solver);
+
+	// Phase 3 -- auto-create the acoustic (voxel FDTD) solver so it is present without the editor
+	// "Add Component" dropdown (which crashes on the NVIDIA 595 open driver). UActorComponent -> no
+	// scene attachment needed.
+	AcousticSolver = CreateDefaultSubobject<UExplosionAcousticSolverComponent>(TEXT("AcousticSolver"));
 }
 
 void AExplosionEpicenter::BeginPlay()

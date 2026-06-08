@@ -9,6 +9,7 @@
 
 class UExplosionProfile;
 class UExplosionSolverComponent;
+class UExplosionAcousticSolverComponent;
 
 /**
  * Placeable detonation actor. Holds a UExplosionProfile reference and owns a
@@ -31,6 +32,13 @@ public:
 	/** Solver subobject created in the constructor. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Detonation")
 	TObjectPtr<UExplosionSolverComponent> Solver;
+
+	/**
+	 * Phase 3 acoustic (voxel FDTD) solver subobject, created in the constructor so it is present
+	 * without needing the editor "Add Component" dropdown. Configure it under "Acoustic Solver".
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Detonation")
+	TObjectPtr<UExplosionAcousticSolverComponent> AcousticSolver;
 
 	/** If true, Detonate() is called automatically when the actor begins play. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Detonation")

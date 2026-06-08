@@ -147,6 +147,13 @@ public:
 	bool bDrawDebugBlastRadius = true;
 
 	/**
+	 * Print a per-chunk on-screen message on every Geometry Collection break (bone index / mass /
+	 * speed). OFF by default -- a fractured GC breaks into ~80 pieces, which floods the screen.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings")
+	bool bDrawPerChunkBreakInfo = false;
+
+	/**
 	 * Phase 2 Step 9 -- a Geometry Collection only crumbles if the LOCAL peak overpressure exceeds
 	 * this failure threshold (kPa). Masonry fails ~20-70 kPa; default 30. So a weak charge leaves
 	 * far structures standing and a big charge levels them -- collapse extent scales with charge.

@@ -65,6 +65,16 @@ struct FAcousticFDTDSolver
 	/** Add dP (Pa) to a cell -- soft source (caller guarantees in-bounds). */
 	void AddPressure(int32 i, int32 j, int32 k, float dP) { Pressure[Grid.Index(i, j, k)] += dP; }
 
+	/**
+	 * Phase 3 Step 4 -- inject an ADDITIVE (soft / transparent) Gaussian pressure blob around Center:
+	 * Pressure[r] += Amplitude * exp(-r^2 / (2 sigma^2)) over a few-cell radius. Soft = it does NOT
+	 * scatter incoming / returning waves (unlike a hard overwrite), so it won't corrupt diffracted /
+	 * reflected returns. The blob is a few cells wide -> well-resolved (low dispersion). The TEMPORAL
+	 * drive (Amplitude per step, from the analytical waveform) is supplied by the caller. Solid cells
+	 * are skipped. Out-of-bounds neighbours are ignored.
+	 */
+	void AddSoftSource(const FIntVector& Center, double SigmaCells, float Amplitude);
+
 	/** Pressure (Pa) at a cell (caller guarantees in-bounds). */
 	float SamplePressure(int32 i, int32 j, int32 k) const { return Pressure[Grid.Index(i, j, k)]; }
 
