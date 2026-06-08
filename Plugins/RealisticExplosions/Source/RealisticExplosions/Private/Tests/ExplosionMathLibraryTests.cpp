@@ -7,7 +7,8 @@
 #include "ExplosionTypes.h"
 #include "Field/BlastFieldNode_Friedlander.h"
 #include "Field/FieldSystem.h"   // FFieldNodeBase::EFieldType
-#include "Voxel/ExplosionVoxelGrid.h"   // Phase 3 Step 1
+#include "Voxel/ExplosionVoxelGrid.h"     // Phase 3 Step 1
+#include "Voxel/AcousticFDTDSolver.h"     // Phase 3 Step 2
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
 // EngineFilter places them in the "Engine" category of the Session Frontend Automation tab.
@@ -1232,6 +1233,188 @@ bool FRX_Voxel_WorldCellMapping::RunTest(const FString&)
 	const FBox B = G.WorldBounds();
 	TestTrue(TEXT("bounds min == origin"), B.Min.Equals(Origin, 1e-3));
 	TestTrue(TEXT("bounds max"), B.Max.Equals(Origin + FVector(80, 60, 40), 1e-3));
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 2 -- acoustic FDTD core
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_PlaneWaveSpeed,
+	"RealisticExplosions.Voxel.FDTD_PlaneWaveSpeed", RX_TEST_FLAGS)
+bool FRX_FDTD_PlaneWaveSpeed::RunTest(const FString&)
+{
+	// A pulse must reach a probe d metres away at time ~ d/c -- i.e. the scheme propagates at c.
+	const double c = 343.0, rho = 1.225;
+	FExplosionVoxelGrid G;
+	G.Init(FVector::ZeroVector, 10.0, 200, 1, 1);   // dx = 10 cm = 0.1 m, 1D row
+	FAcousticFDTDSolver S;
+	S.Init(G, rho, c, 0.5);                          // D=1 -> Courant 0.5
+
+	// Broad Gaussian source (sigma 6 cells) -> dominant wavelength >> dx, so numerical dispersion is
+	// negligible and the pulse PEAK travels at ~c. (A sharp few-cell pulse disperses: its high-k
+	// content lags, so its peak arrives late -- the dx <= lambda/10 guidance, arXiv 2507.09376 Eq.6.)
+	const int32 i0 = 30, Probe = 130;               // d = 100 cells = 10 m
+	const double Sigma = 6.0;
+	for (int32 i = i0 - 18; i <= i0 + 18; ++i)
+	{
+		S.AddPressure(i, 0, 0, static_cast<float>(FMath::Exp(-0.5 * FMath::Square((i - i0) / Sigma))));
+	}
+
+	float Peak = 0.0f;
+	int64 PeakStep = 0;
+	for (int64 n = 1; n <= 400; ++n)
+	{
+		S.Step();
+		const float P = FMath::Abs(S.SamplePressure(Probe, 0, 0));
+		if (P > Peak) { Peak = P; PeakStep = n; }
+	}
+	TestTrue(TEXT("probe registered the wave"), Peak > 1.0e-3f);
+
+	const double d_m       = (Probe - i0) * 0.1;
+	const double ExpectedT = d_m / c;
+	const double MeasuredT = static_cast<double>(PeakStep) * S.dt_s;
+	TestTrue(*FString::Printf(TEXT("peak arrival ~ d/c (meas %.4g s, exp %.4g s)"), MeasuredT, ExpectedT),
+		FMath::Abs(MeasuredT - ExpectedT) <= 0.15 * ExpectedT);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_Stability,
+	"RealisticExplosions.Voxel.FDTD_Stability", RX_TEST_FLAGS)
+bool FRX_FDTD_Stability::RunTest(const FString&)
+{
+	// At/below the CFL limit the leapfrog is bounded; above it, it blows up.
+	const double c = 343.0, rho = 1.225;
+
+	// Stable: Courant safety 0.5 -> S = 0.5/sqrt(2) < 1/sqrt(2).
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 64, 64, 1);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+		S.AddPressure(32, 32, 0, 1.0f);
+		for (int64 n = 0; n < 500; ++n) { S.Step(); }
+		const float M = S.MaxAbsPressure();
+		TestTrue(TEXT("stable: finite"), FMath::IsFinite(M));
+		TestTrue(*FString::Printf(TEXT("stable: bounded (M=%.4g, init 1.0)"), M), M < 10.0f);
+	}
+
+	// Unstable: Courant safety 1.2 -> S = 1.2/sqrt(2) > 1/sqrt(2) (CFL violated).
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 64, 64, 1);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 1.2);
+		S.AddPressure(32, 32, 0, 1.0f);
+		for (int64 n = 0; n < 500; ++n) { S.Step(); }
+		const float M = S.MaxAbsPressure();
+		TestTrue(*FString::Printf(TEXT("unstable: blows up (M=%.4g)"), M), !FMath::IsFinite(M) || M > 100.0f);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_PointSourceSymmetry,
+	"RealisticExplosions.Voxel.FDTD_PointSourceSymmetry", RX_TEST_FLAGS)
+bool FRX_FDTD_PointSourceSymmetry::RunTest(const FString&)
+{
+	// A centred point source must stay 4-fold (axial) symmetric -- the scheme is isotropic under
+	// 90-degree rotation; any asymmetry would mean a directional bug.
+	const double c = 343.0, rho = 1.225;
+	const int32 N = 81, Cidx = 40;
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, N, N, 1);
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+	S.AddPressure(Cidx, Cidx, 0, 1.0f);
+	for (int64 n = 0; n < 30; ++n) { S.Step(); }
+
+	bool bSymmetric = true;
+	for (int32 r = 1; r <= 20; ++r)
+	{
+		const float Px = S.SamplePressure(Cidx + r, Cidx, 0);
+		const float Mx = S.SamplePressure(Cidx - r, Cidx, 0);
+		const float Py = S.SamplePressure(Cidx, Cidx + r, 0);
+		const float My = S.SamplePressure(Cidx, Cidx - r, 0);
+		const float MaxA = FMath::Max(FMath::Max(FMath::Abs(Px), FMath::Abs(Mx)),
+		                              FMath::Max(FMath::Abs(Py), FMath::Abs(My)));
+		const float Tol = 1.0e-5f + 1.0e-3f * MaxA;
+		if (FMath::Abs(Px - Mx) > Tol || FMath::Abs(Px - Py) > Tol || FMath::Abs(Px - My) > Tol)
+		{
+			bSymmetric = false;
+		}
+	}
+	TestTrue(TEXT("point source axially 4-fold symmetric"), bSymmetric);
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 3 -- boundaries (rigid walls + open-domain Mur ABC)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_RigidWallReflects,
+	"RealisticExplosions.Voxel.FDTD_RigidWallReflects", RX_TEST_FLAGS)
+bool FRX_FDTD_RigidWallReflects::RunTest(const FString&)
+{
+	// A solid slab (rigid wall) must (a) block transmission, (b) reflect IN PHASE, and the rigid
+	// domain must (c) conserve energy (lossless).
+	const double c = 343.0, rho = 1.225;
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 200, 1, 1);
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+
+	for (int32 i = 100; i <= 110; ++i) { S.SetSolid(i, 0, 0, true); }   // solid slab
+
+	const int32 i0 = 50;
+	const double Sigma = 6.0;
+	for (int32 i = i0 - 18; i <= i0 + 18; ++i)
+	{
+		S.AddPressure(i, 0, 0, static_cast<float>(FMath::Exp(-0.5 * FMath::Square((i - i0) / Sigma))));
+	}
+	const double E0 = S.AcousticEnergy();
+
+	float FrontMaxPos = 0.0f;
+	for (int64 n = 0; n < 260; ++n)
+	{
+		S.Step();
+		FrontMaxPos = FMath::Max(FrontMaxPos, S.SamplePressure(99, 0, 0));   // air cell in front of slab
+	}
+
+	double EnergyBeyond = 0.0;   // raw sum p^2 on the far side of the slab (should never be excited)
+	for (int32 i = 111; i < 200; ++i)
+	{
+		const float P = S.SamplePressure(i, 0, 0);
+		EnergyBeyond += static_cast<double>(P) * static_cast<double>(P);
+	}
+	TestTrue(*FString::Printf(TEXT("solid blocks transmission (sum p^2 beyond = %.3g)"), EnergyBeyond),
+		EnergyBeyond < 1.0e-3);
+	TestTrue(*FString::Printf(TEXT("in-phase rigid reflection antinode (%.3g > 0.4)"), FrontMaxPos),
+		FrontMaxPos > 0.4f);
+	const double E1 = S.AcousticEnergy();
+	TestTrue(*FString::Printf(TEXT("rigid domain lossless (E1/E0 = %.3g)"), E1 / E0), E1 > 0.8 * E0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_AbsorbingBoundary,
+	"RealisticExplosions.Voxel.FDTD_AbsorbingBoundary", RX_TEST_FLAGS)
+bool FRX_FDTD_AbsorbingBoundary::RunTest(const FString&)
+{
+	// The Mur ABC must let an outgoing wave LEAVE (energy -> ~0), whereas the rigid edge RETAINS it.
+	const double c = 343.0, rho = 1.225;
+	auto RunRetained = [&](bool bAbsorb) -> double
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 200, 1, 1);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.99);   // S ~ 0.99 -> Mur near-exact
+		S.SetAbsorbingBoundaries(bAbsorb);
+		const int32 i0 = 100;
+		const double Sigma = 6.0;
+		for (int32 i = i0 - 18; i <= i0 + 18; ++i)
+		{
+			S.AddPressure(i, 0, 0, static_cast<float>(FMath::Exp(-0.5 * FMath::Square((i - i0) / Sigma))));
+		}
+		const double E0 = S.AcousticEnergy();
+		for (int64 n = 0; n < 260; ++n) { S.Step(); }
+		return S.AcousticEnergy() / E0;
+	};
+
+	const double Rigid    = RunRetained(false);
+	const double Absorbing = RunRetained(true);
+	TestTrue(*FString::Printf(TEXT("rigid retains energy (%.3g > 0.7)"), Rigid), Rigid > 0.7);
+	TestTrue(*FString::Printf(TEXT("absorbing dissipates (%.3g < 0.2)"), Absorbing), Absorbing < 0.2);
+	TestTrue(*FString::Printf(TEXT("absorbing << rigid (%.3g < 0.3*%.3g)"), Absorbing, Rigid),
+		Absorbing < 0.3 * Rigid);
 	return true;
 }
 
