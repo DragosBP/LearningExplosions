@@ -1,6 +1,9 @@
 # RealisticExplosions -- Technical Design Document
 
-ASCII-only. Last updated 2026-06-07 (Phase 2, through Step 7b + StrainGain cleanup).
+ASCII-only. Last updated 2026-06-08 (Phase 3, through Step 7b -- voxel acoustic hybrid solver:
+grid, FDTD core, boundaries, hybrid source coupling, scene voxelization, real-time async run, and
+geometry-aware forces + damage). Source links are given inline in each part that uses them; the full
+citation list with links is section 11.
 
 PRIMARY GOAL: a real-time explosion system/simulation for Unreal Engine 5.7 that is as
 PHYSICALLY REALISTIC as practical -- every visible behaviour (blast wave, fragment throw,
@@ -20,17 +23,26 @@ in isolation and reused independently of any scene:
   LAYER 1 -- Analytical math (stateless, pure, thread-safe)
      UExplosionMathLibrary : UBlueprintFunctionLibrary
      ~19 static double-precision functions implementing the blast equations. No globals, no
-     allocation, no engine side effects. Validated by 41 headless automation tests.
+     allocation, no engine side effects. Validated (with the Phase-3 voxel layer) by 61 headless
+     automation tests.
+
+  LAYER 1.5 -- Voxel acoustic FDTD core (Phase 3; pure C++, no UObject, thread-safe)
+     FExplosionVoxelGrid + FAcousticFDTDSolver + Voxel/{VoxelizeScene, BlastFDTDDriver, FieldSampling}
+     A staggered-grid linear-acoustic finite-difference solver that PROPAGATES the analytical wave
+     through scene geometry (diffraction / reflection / shielding). No engine dependency -> fully
+     headless-testable and runnable on a worker thread. (See sections 3.3 and 4 AD-15..AD-18.)
 
   LAYER 2 -- Per-explosion solver (stateful, ticking)
-     UExplosionSolverComponent : UFieldSystemComponent
-     Holds one detonation's live state (sim time, integrated shock-front radius, charge mass,
-     geometry), advances it each tick, and drives all consumers (Chaos, Niagara, materials,
-     debug draws) from that single source of truth.
+     UExplosionSolverComponent : UFieldSystemComponent   (analytical free-field paths A/A2/B)
+     UExplosionAcousticSolverComponent : UActorComponent  (Phase 3 -- owns the voxel grid + FDTD
+       worker; voxelizes the scene, runs the solver async, drives geometry-aware forces + damage)
+     Both sit on AExplosionEpicenter. Each holds one detonation's live state and drives its consumers
+     (Chaos, Niagara, materials, debug draws / the voxel field) from a single source of truth.
 
   LAYER 3 -- Authoring + scene glue (data + placeable actor)
      UExplosionProfile : UDataAsset       -- the reusable "recipe" for one explosive charge
-     AExplosionEpicenter : AActor         -- placeable detonation point owning a solver
+     AExplosionEpicenter : AActor         -- placeable detonation point owning BOTH solver components
+       (the acoustic component is auto-created in C++ to dodge the NVIDIA-595 "Add Component" crash)
 
 Data flow for a single detonation:
 
@@ -65,14 +77,17 @@ Functionalities IMPLEMENTED so far:
     debris bursts on chunk break, material refraction via MPC.
   - Debug visualization mode (C++ primitives + Niagara debug appearance).
   - Surface vs free-air burst auto-detection (height-of-burst line trace).
+  - Thermal + overpressure damage to actors; multi-GC charge-scaled wall showcase; impulse-momentum
+    VelocityGain calibration; Karlos R1-reflected scoped fix (Phase 2, Steps 8-12).
+  - VOXEL ACOUSTIC HYBRID (Phase 3): a uniform-grid linear-acoustic FDTD that voxelizes the scene
+    and propagates the analytical wave through it on a worker thread, yielding GEOMETRY-AWARE forces
+    (shielded behind walls, amplified in corners) and damage (shielded actors take less). Detonation-
+    synced; double-buffered; debug-drawable (voxelization surface + live pressure slice).
 
 Functionalities PLANNED:
-  - Thermal/radial damage to actors (Step 8).
-  - Multi-Geometry-Collection showcase (long fractured wall, Step 9).
-  - Per-cluster wave-arrival crumble timing (Step 10, droppable).
-  - Calibration against Rigby 2014 arena data (Step 11).
-  - Kingery-Bulmash near-field reflected fix (Step 12).
-  - Voxel acoustic hybrid solver + confined/bunker scenes (Phase 3).
+  - Phase 3 remaining: confined/bunker showcase + emergent secondary shock (Step 8); 3D scale-up +
+    perf + ground reflection (Step 9); VFX visualization of the field (Step 10).
+  - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; scorch decals; etc.
   - UMG parameter inspector, runtime subsystem, editor module, directional charge shapes (Phase 4).
   - Fragmentation, GPU voxel, modular destructible building, audio/camera/networking (Phase 5).
 
@@ -90,18 +105,28 @@ Plugin root: Plugins/RealisticExplosions/
       ExplosionTypes.h                    -- constants, enums, structs (no logic)
       ExplosionMathLibrary.h              -- the analytical math API (Layer 1)
       ExplosionProfile.h                  -- UExplosionProfile data asset (Layer 3)
-      ExplosionSolverComponent.h          -- the solver component (Layer 2)
+      ExplosionSolverComponent.h          -- the analytical solver component (Layer 2)
+      ExplosionAcousticSolverComponent.h  -- Phase 3 voxel-FDTD component (Layer 2)
       ExplosionEpicenter.h                -- placeable detonation actor (Layer 3)
+      ExplosionDamageTypes.h              -- UExplosionThermal/BlastDamageType (Step 8)
       RealisticExplosions.h               -- module interface
       Field/BlastFieldNode_Friedlander.h  -- Chaos field node UObject (Path A)
+      Voxel/ExplosionVoxelGrid.h          -- Phase 3 Step 1: FExplosionVoxelGrid (grid + indexing)
+      Voxel/AcousticFDTDSolver.h          -- Phase 3 Steps 2-4: FAcousticFDTDSolver (staggered FDTD)
+      Voxel/VoxelizeScene.h               -- Phase 3 Step 5: scene -> solid mask
+      Voxel/BlastFDTDDriver.h             -- Phase 3 Step 6: AdvanceBlast (sync evolution driver)
+      Voxel/FieldSampling.h               -- Phase 3 Step 7: SampleFieldForce / SamplePressureAt
     Private/
       ExplosionMathLibrary.cpp            -- all formula implementations
       ExplosionProfile.cpp                -- GetEffectiveTNTMass_kg
       ExplosionSolverComponent.cpp        -- solver tick + dispatch paths
+      ExplosionAcousticSolverComponent.cpp-- voxelize + async FDTD worker + field forces/damage
       ExplosionEpicenter.cpp              -- detonate + burst-geometry detection
+      ExplosionDamageTypes.cpp            -- damage-type bodies
       RealisticExplosions.cpp             -- IMPLEMENT_MODULE
       Field/BlastFieldNode_Friedlander.cpp-- native FFieldNode<FVector> (physics thread)
-      Tests/ExplosionMathLibraryTests.cpp -- 41 automation tests
+      Voxel/{ExplosionVoxelGrid,AcousticFDTDSolver,VoxelizeScene,BlastFDTDDriver,FieldSampling}.cpp
+      Tests/ExplosionMathLibraryTests.cpp -- 61 automation tests
   Content/
     Profiles/DA_TNT_1kg                   -- the calibrated 1 kg TNT profile
     Meshes/GC_TestPillar                  -- fractured pillar Geometry Collection
@@ -273,6 +298,82 @@ Key scaling variable used by almost every formula:
   GC fragment:   at SimTime >= Ta -> Crumble + radial impulse, Strength = i+(Z) * VelocityGain
   Fireball/dust: Rf(W) sizes the fireball; Intensity = clamp(Pso_front / P0, 0..1) drives VFX
 
+--------------------------------------------------------------------------------
+3.3 Voxel acoustic hybrid (Phase 3) -- equations, schemes, and sources
+--------------------------------------------------------------------------------
+The analytical layer above is FREE-FIELD. Phase 3 adds a uniform-grid linear-acoustic FDTD that
+propagates the wave through scene geometry, giving diffraction / reflection / shielding the closed-form
+curves cannot. Files: Voxel/AcousticFDTDSolver, VoxelizeScene, BlastFDTDDriver, FieldSampling.
+
+(S1) ACOUSTIC FDTD UPDATE (staggered "Yee" grid, leapfrog; Step 2). Linear acoustics, SI:
+       dv/dt = -(1/rho) grad p ;  dp/dt = -rho c^2 div v
+     Discretized (p at cell centres, v on faces; 2nd-order central differences):
+       vx[i] -= (dt/(rho*dx)) * (p[i] - p[i-1])
+       p[i]  -= (rho*c^2*dt/dx) * ((vx[i+1]-vx[i]) + (vy..) + (vz..))
+     Sources: Yee (1966) IEEE TAP 14:302 (the staggered leapfrog scheme); Virieux (1986) Geophysics
+     51:889 (velocity-stress analogue); Botteldooren (1995) JASA 98:3302 (canonical ACOUSTIC FDTD);
+     Strang, MIT 18.086 OCW "Wave Equation and Staggered Leapfrog"
+     (https://ocw.mit.edu/courses/18-086-mathematical-methods-for-engineers-ii-spring-2006/8eaa23367474c809cc0816f24fdacc7f_am53.pdf);
+     Schneider "Understanding the FDTD Method" (https://eecs.wsu.edu/~schneidj/ufdtd/); and a direct
+     UE precedent, "Acoustic Wave Modeling Using 2D FDTD: Applications in Unreal Engine,"
+     arXiv:2507.09376 (https://arxiv.org/html/2507.09376v1), Eqs. 3-7.
+     Used: FAcousticFDTDSolver::StepVelocity / StepPressure.
+
+(S2) STABILITY (CFL / Courant) and DISPERSION.
+       dt <= dx / (c * sqrt(D)),  D = active dimensions   (Courant number S = c*dt/dx <= 1/sqrt(D))
+     2nd-order accurate; numerical dispersion bounded by keeping dx <= lambda_min/10.
+     Source: Courant-Friedrichs-Lewy (1928); arXiv:2507.09376 Eqs. 6-7. Used: Init() sets dt; the
+     plane-wave test uses a broad (well-resolved) pulse so its peak travels at c.
+
+(S3) BOUNDARIES (Step 3). Rigid wall = zero NORMAL particle velocity (Neumann, dp/dn=0) -> in-phase
+     reflection; open domain = Mur 1st-order ABC:
+       p[0]^{n+1} = p[1]^n + ((c*dt - dx)/(c*dt + dx)) * (p[1]^{n+1} - p[0]^n)
+     Sources: Mur (1981) IEEE TEMC 23:377 + Engquist & Majda (1977) one-way wave eqs
+     (https://en.wikipedia.org/wiki/Engquist%E2%80%93Majda_absorbing_boundary_condition;
+     worked example https://www.ece.mcmaster.ca/faculty/bakr/ECE757/FDTD-III.pdf); rigid/sound-hard
+     boundary per Botteldooren (1995). PARKED alternative (better absorber): Berenger PML
+     (Yuan et al. 1997, https://ieeexplore.ieee.org/document/655197/). Used: StepVelocity (solid mask),
+     ApplyMurABC.
+
+(S4) STAIRCASE-BOUNDARY APPROXIMATION + VOXELIZATION (Step 5). A Cartesian solid mask gives staircased
+     walls (documented error); conformal / finite-volume fitting is the higher-accuracy alternative
+     (parked). Sources: Bilbao (2013) IEEE TASLP 21(7):1524 (geometry on a grid: staircase vs fitted);
+     Cangellaris & Wright (1991) IEEE TAP 39(10):1518 (staircase-error analysis); solid voxelization /
+     inside-outside per Nooruddin & Turk (2003) IEEE TVCG 9(2):191. Used: VoxelizeScene (per-cell
+     OverlapBlockingTest vs WorldStatic).
+
+(S5) HYBRID SOURCE COUPLING + VALIDITY REGIME (Step 4/6). A SOFT (additive, transparent) Gaussian
+     source injects the analytical Friedlander wave; the grid carries it. The solver is LINEAR-ACOUSTIC
+     (speed c, ~1/r spreading): a blast is a supersonic shock until Z ~ 20 m/kg^(1/3), then decays
+     ~1/r as sound -- so the hybrid faithfully reproduces SHAPE / arrival / 1/r decay, while the
+     supersonic near-field amplitude stays the analytical model's job (Phase 2). Sources: soft-vs-hard
+     + additive-source-matches-analytics, Sheaffer & Fazenda (2012) DAFx
+     (https://dafx12.york.ac.uk/papers/dafx12_submission_48.pdf); shock->acoustic transition, "Blast
+     wave kinematics," Shock Waves (2022) / arXiv:2110.09488 (https://arxiv.org/pdf/2110.09488).
+     Used: AddSoftSource, AdvanceBlast.
+
+(S6) GEOMETRY-AWARE FORCE (Step 7). Net pressure force on a small body:
+       F = -integral(grad p) dV = -grad p * V_eff      (divergence theorem)
+     Sampled as -grad p (central differences) * AcousticForceGain. Direction follows the diffracted
+     wave -> shielded behind walls, amplified in corners. Sources: divergence theorem / pressure-
+     gradient force (arXiv:1407.7562, https://arxiv.org/pdf/1407.7562); barrier shielding / diffraction
+     Isaac, Rigby et al. (2022) "Blast wave interaction with structures -- an overview," Int. J. Prot.
+     Struct. (https://journals.sagepub.com/doi/pdf/10.1177/20414196221118595); loading = overpressure
+     x area, UFC 3-340-02. Used: FieldSampling::SampleFieldForce; UExplosionAcousticSolverComponent.
+
+(S7) GEOMETRY-AWARE DAMAGE (Step 7b). Per-actor PEAK local |p| over the blast -> overpressure-injury
+     fraction = clamp((p - 35 kPa)/(300 kPa - 35 kPa), 0, 1), applied at blast end. A shielded actor
+     saw a lower peak -> less damage. Sources: Bowen, Fletcher & Richmond (1968) lung-injury curves
+     (DASA-2113); barrier reduces overpressure (hence injury) Isaac/Rigby (2022). Used:
+     ComputeOverpressureDamageFractionFromPressure + AcousticSolverComponent::ApplyFieldDamage.
+
+(S8) REAL-TIME ASYNC FEASIBILITY (Step 6). At 40^3 / dx=25 cm the CFL dt ~ 2e-4 s; a 0.5 s blast is a
+     few Gflop -- real-time on one worker core. Finer/3D = GPU (Phase 5). Sources: Savioja (2010)
+     DAFx-10 (https://www.dafx.de/paper-archive/2010/DAFx10/Savioja_DAFx10_P43.pdf) real-time FDTD room
+     acoustics; Webb & Bilbao (2011) IEEE ICASSP (https://ieeexplore.ieee.org/document/5946404/) ~80x
+     on GPU; Raghuvanshi et al. (2010) ACM TOG (https://dl.acm.org/doi/10.1145/1778765.1778805) /
+     Triton -- wave-based game audio (the precompute alternative). Used: FAcousticFDTDWorker (FRunnable).
+
 
 ================================================================================
 4. ARCHITECTURAL DECISIONS (and why)
@@ -290,7 +391,7 @@ AD-2  HYBRID ANALYTICAL + VOXEL design (voxel is Phase 3).
 
 AD-3  STATELESS PURE MATH LIBRARY separated from the stateful solver.
       UExplosionMathLibrary is BlueprintThreadSafe, side-effect-free, double precision. This lets
-      the physics be unit-tested deterministically (41 tests) AND called from the physics thread
+      the physics be unit-tested deterministically (61 tests) AND called from the physics thread
       (the native field node) without marshalling. The solver holds all mutable state.
 
 AD-4  CHAOS BREAK VIA CrumbleActiveClusters TIMED BY ARRIVAL TIME -- NOT a strain field.
@@ -347,10 +448,11 @@ AD-11 DEBUG-FIRST, NIAGARA-INDEPENDENT verification.
       and reverted -- ~80 persistent text components per Geometry Collection crashed the editor.)
 
 AD-12 HEADLESS AUTOMATION TESTS AS THE PRIMARY REGRESSION GATE.
-      Every step adds at least one test; the suite must stay green (41 today). Tests are
+      Every step adds at least one test; the suite must stay green (61 today). Tests are
       world-free where possible and call the exact production helpers (e.g.
-      ComputePathBWaveformPressure, ComputeRadialImpulseStrength) so a regression to flat/constant
-      behaviour fails. This was essential when GPU driver crashes blocked in-editor PIE.
+      ComputePathBWaveformPressure, ComputeRadialImpulseStrength, SampleFieldForce, AdvanceBlast) so a
+      regression to flat/constant behaviour fails. This was essential when GPU driver crashes blocked
+      in-editor PIE.
 
 AD-13 INCREMENTAL DEPENDENCY STRATEGY.
       Modules are added to Build.cs only when the code that needs them is written, producing a
@@ -361,6 +463,40 @@ AD-14 POSITIVE-IMPULSE-ONLY FRAGMENT LAUNCH (net-impulse rejected).
       Rigby's REFLECTED-hemispherical data, ~3x our INCIDENT i+ at Z=1, so the net clamps to zero
       and no chunk launches. A correct incident-basis net (e.g. integrating the Teich negative
       tail) is a Phase 3+ refinement; the suction on an already-separating fragment is second-order.
+
+AD-15 LINEAR-ACOUSTIC FDTD AS THE HYBRID GRID, with the analytical model as its source (Phase 3).
+      The strong nonlinear near-field shock stays analytical (validated, cheap); once the wave is
+      ~acoustic (Z > ~20) a staggered velocity-pressure FDTD propagates it through geometry. This is
+      the recognised "numerical near obstacles + analytic far field" split. The pure C++ core (no
+      UObject) keeps it unit-testable AND thread-safe. Sources in 3.3 (S1, S5). The Cartesian grid
+      means staircased boundaries (AD accepted; conformal fitting parked, S4).
+
+AD-16 REAL-TIME ASYNC WORKER + DOUBLE BUFFER.
+      The FDTD runs on an FRunnable worker thread paced to a game-thread elapsed-time clock, publishing
+      pressure snapshots under a critical section; the game thread samples the latest snapshot. Safe by
+      construction: voxelization (world queries) runs on the game thread BEFORE launch; the worker only
+      touches the pure solver; grid geometry is const during the run; EndPlay aborts + joins before the
+      solver/buffers are destroyed. CFL dt is sub-ms so the worker takes many substeps per frame (S8).
+
+AD-17 GEOMETRY-AWARE FORCES + DAMAGE, with analytical FALLBACK outside the grid.
+      Inside the active voxel grid, bodies are pushed by F = -grad p (S6) and actors take overpressure
+      damage from their peak local |p| (S7). To avoid double-application, the analytical Path B (forces)
+      and the Step-8 overpressure-damage pass both SKIP bodies/actors where the sibling acoustic solver
+      IsActiveAndContains(pos) -- so the free-field analytical path covers only what is OUTSIDE the grid.
+      The acoustic run is started by AExplosionEpicenter::Detonate (detonation-synced), not BeginPlay.
+
+AD-18 SOFT (ADDITIVE) SOURCE for incident-wave injection.
+      The analytical wave is injected as an additive Gaussian blob (transparent: it does not scatter
+      diffracted / reflected returns), not a hard overwrite (which would reflect). Absolute amplitude
+      calibration is the analytical model's job (acoustic-regime caveat, S5). Source: Sheaffer &
+      Fazenda (2012). The rigorous total-field/scattered-field Huygens injection is parked.
+
+AD-19 ACOUSTIC COMPONENT AUTO-ATTACHED IN C++ (driver-crash workaround).
+      AExplosionEpicenter creates UExplosionAcousticSolverComponent via CreateDefaultSubobject so it
+      never needs the editor "Add Component" dropdown, which crashes on this box's NVIDIA-595 open
+      driver (a Slate+Vulkan present fault, same class as the Niagara user-param panel). Configure it
+      via the normal Details panel (which does not crash). The charge it uses comes from the Profile
+      (single source of truth) -- the earlier duplicate ChargeMass field was removed.
 
 
 ================================================================================
@@ -403,16 +539,32 @@ GAMEPLAY / ENGINE PRIMITIVES (modules Engine, PhysicsCore)
   - AActor + CreateDefaultSubobject (AExplosionEpicenter owns the solver as root component).
   - UWorld::LineTraceSingleByChannel -- height-of-burst classification (DetectBurstGeometry) and
     cached ground Z for the debug circle.
-  - UWorld::OverlapMultiByObjectType + FCollisionObjectQueryParams -- Path B body discovery.
-  - UPrimitiveComponent::AddForce / IsSimulatingPhysics -- Path B rigid-body push.
-  - UGameplayStatics::ApplyRadialDamageWithFalloff -- thermal damage (Step 8, planned).
-  - DrawDebugHelpers: DrawDebugSphere, DrawDebugCircle, DrawDebugLine (debug viz).
+  - UWorld::OverlapMultiByObjectType + FCollisionObjectQueryParams -- Path B body discovery; also the
+    voxel field-force / field-damage body+actor discovery inside the grid (Steps 7/7b).
+  - UWorld::OverlapBlockingTestByChannel + FCollisionShape::MakeBox -- per-cell scene voxelization
+    against WorldStatic (Step 5, VoxelizeScene::IsWorldPointSolid).
+  - UPrimitiveComponent::AddForce / IsSimulatingPhysics -- Path B AND voxel field-force rigid-body push.
+  - UGameplayStatics::ApplyRadialDamageWithFalloff (thermal, Step 8) + ApplyDamage (overpressure --
+    free-field Step 8 and geometry-aware Step 7b) -- HP damage to actors.
+  - AActor::FindComponentByClass -- the solver finds its sibling acoustic component to defer in-grid
+    bodies/actors (Path B + Step-8 damage coordination, AD-17).
+  - DrawDebugHelpers: DrawDebugSphere, DrawDebugCircle, DrawDebugLine, DrawDebugBox (debug viz, incl.
+    the voxel-solid surface + the live pressure slice).
   - GEngine->AddOnScreenDebugMessage -- on-screen Path A/B/break diagnostics.
+
+THREADING + VOXEL (Phase 3; modules Core/CoreUObject/Engine -- no new deps)
+  - FRunnable + FRunnableThread::Create -- the async FDTD worker (FAcousticFDTDWorker), aborted+joined
+    in EndPlay (AD-16).
+  - FCriticalSection + FScopeLock + std::atomic<double>/<bool> -- double-buffered pressure snapshot
+    publish/fetch and the elapsed-time clock between the worker and the game thread.
+  - FExplosionVoxelGrid / FAcousticFDTDSolver -- plain C++ value types (no UObject) held by the
+    component; the worker steps the solver while the game thread reads only the locked snapshot.
+  - TFunctionRef -- the rasterizer delegates its inside/outside test (pure -> headless-testable).
 
 BLUEPRINT / EDITOR
   - UBlueprintFunctionLibrary (UExplosionMathLibrary) -- all formulas BlueprintPure + thread-safe.
   - Level Blueprint (L_TestPillar) -- F key calls AExplosionEpicenter.Detonate().
-  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 41 tests.
+  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 61 tests.
 
 BUILD / TOOLCHAIN
   - Terminal Build.sh (editor closed) for any structural change (new UCLASS/UPROPERTY/UFUNCTION/
@@ -431,8 +583,11 @@ Private: CoreUObject, Engine, Slate, SlateCore
 .uplugin: enables the Niagara plugin. (Chaos / GeometryCollection / Field plugins ship enabled in UE5.)
 
 Per-phase additions (audit trail): Phase 1 added the Chaos/Field/GeometryCollection set as the
-solver/field-node/GC code was written; Phase 2 added only "Niagara". No further module deps are
-expected for the rest of Phase 2 (MPC, ApplyRadialDamage, UDamageType all live in Engine).
+solver/field-node/GC code was written; Phase 2 added only "Niagara" (MPC, ApplyRadialDamage,
+UDamageType all live in Engine). Phase 3 added NO new module deps -- the voxel FDTD is plain C++ on
+Core containers; threading (FRunnable/FRunnableThread/FCriticalSection/std::atomic) is in Core; scene
+voxelization + field forces/damage use Engine collision/overlap and GeometryCollectionEngine (already
+deps). Phase 5's GPU voxel solver is the next expected dependency change (RHI/compute).
 
 
 ================================================================================
@@ -503,12 +658,20 @@ EFFECTIVE-MASS RULE (UExplosionProfile::GetEffectiveTNTMass_kg):
   The solver then applies the 1.8x surface-burst factor at Detonate time if the burst is on/near
   the ground.
 
+PHASE 3 NOTE: the voxel AcousticSolver also reads from the SAME Profile (single source of truth) at
+detonation -- the charge (GetEffectiveTNTMass_kg, for its analytical source) and the damage params
+(bApplyExplosionDamage, BaseBlastDamage, BlastDamageType, for the geometry-aware overpressure damage).
+There is no separate charge field on the component (the earlier duplicate was removed). The acoustic
+component's OWN settings (grid extent / cell size, force gain, the enable/draw/run toggles) live on
+the component under "Acoustic Solver" -- full consolidation into one inspector is Phase 4.
+
 
 ================================================================================
 8. PHASES AND STEPS
 ================================================================================
 
-Five phases total. Phase 1 = analytical MVP; Phase 2 = Niagara + heat + (this is current).
+Five phases total. Phase 1 = analytical MVP [COMPLETE]; Phase 2 = Niagara + heat + realism, Steps
+1-12 [COMPLETE] (+ Phase 2D backlog); Phase 3 = voxel acoustic hybrid [IN PROGRESS, through Step 7b].
 
 --------------------------------------------------------------------------------
 PHASE 1 -- MVP analytical solver + fractured-pillar showcase  [COMPLETE]
@@ -588,10 +751,35 @@ PHASE 2D -- Deferred / High-Risk / Final-Cleanup Backlog   [BACKLOG]
   effective area; arrival-time-staggered damage.
 
 --------------------------------------------------------------------------------
-PHASE 3 -- Voxel acoustic hybrid solver + confined/bunker scene   [PLANNED, names only]
+PHASE 3 -- Voxel acoustic hybrid solver + confined/bunker scene   [IN PROGRESS]
 --------------------------------------------------------------------------------
-  CPU 64^3 acoustic finite-difference solver coupled to the analytical model for diffraction /
-  reflection / channelling; bunker scene; secondary-shock rebound emerges naturally.
+A CPU staggered-grid linear-acoustic FDTD that voxelizes the scene and propagates the analytical wave
+through it for diffraction / reflection / shielding. Full per-step plan + per-step source links live in
+the standalone plan file phase-3-voxel-acoustic-hybrid.md. User decisions: real-time async worker;
+validate 2D first then 3D; forces+damage first (VFX later). Physics + sources detailed in section 3.3.
+
+  1.  Voxel grid data structure (FExplosionVoxelGrid; dimension-generic indexing).          [DONE]
+  2.  Acoustic FDTD core (staggered velocity-pressure leapfrog, free-field).                [DONE]
+      (verify: plane wave at c; CFL stability; 2D point-source symmetry)
+  3.  Boundaries: rigid wall (Neumann) + open-domain Mur 1st-order ABC.                     [DONE]
+      (verify: in-phase reflection off a solid slab; energy absorbed at the open edge)
+  4.  Hybrid source coupling: inject the analytical Friedlander wave as a soft source.      [DONE]
+      (verify: acoustic arrival ~R/c with positive front; 1/r far-field decay)
+  5.  Scene voxelization: collision -> solid mask + UExplosionAcousticSolverComponent       [DONE]
+      + debug draw of the solid surface. (verify: bunker surface voxelized, doorway = gap)
+  6.  Real-time async integration: FRunnable worker, double-buffered; pressure-slice draw.  [DONE]
+      (verify: live field evolves, no hitching, clean stop)
+  7.  Geometry-aware FORCES (F = -grad p * gain) + charge-from-Profile cleanup; Path B       [DONE]
+      defers in-grid bodies. (verify: shielded behind a wall, amplified in a corner)
+  7b. Geometry-aware DAMAGE (per-actor peak |p| -> overpressure damage at blast end) +      [DONE]
+      detonation-synced acoustic run. (verify: behind-wall actor takes less blast damage)
+  8.  Confined/bunker showcase + emergent SECONDARY SHOCK (reverberation + doorway          [PLANNED]
+      diffraction measured at a probe cell).
+  9.  3D scale-up of the validated core + perf tune + ground reflection.                    [PLANNED]
+  10. VFX visualization of the pressure field / channelled effects.                         [PLANNED, later]
+
+Test count progression (Phase 3): 48 (end Phase 2) -> 50 (grid) -> 53 (FDTD core) -> 55 (boundaries)
+  -> 57 (hybrid source) -> 58 (voxelization) -> 59 (async driver) -> 60 (field force) -> 61 (damage frac).
 
 --------------------------------------------------------------------------------
 PHASE 4 -- Tooling + interactivity   [PLANNED, names only]
@@ -631,27 +819,40 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
     positive impulse only.
 
   - PER-CHUNK DrawDebugString crashes the editor (~80 persistent text components per GC) -- removed;
-    use the aggregate shock-front circl![alt text](image.png)e + per-chunk force lines instead.
+    use the aggregate shock-front circle + per-chunk force lines instead. (The Phase-3 voxel + pressure
+    debug draws are likewise capped at ~3000 boxes, surface-only / one-frame, for the same reason.)
 
   - ENVIRONMENT (this machine): NVIDIA 595.71.05 open kernel module + GTX 1660 causes UE Vulkan
     present crashes (Xid 109); Secure Boot rejects DKMS modules (use Canonical-signed precompiled
-    linux-modules-nvidia-*). These are driver/system issues, not plugin issues.
+    linux-modules-nvidia-*). These are driver/system issues, not plugin issues. The same fault fires on
+    Slate popups (the Details "Add Component" dropdown, the Niagara "add User Parameter" panel) -> the
+    acoustic component is auto-created in C++ to avoid the dropdown (AD-19).
 
-  - SECONDARY SHOCKWAVE deliberately not analytically injected (will emerge from the Phase 3 voxel
-    solver) -- documented design note in ExplosionMathLibrary.cpp.
+  - SECONDARY SHOCKWAVE deliberately not analytically injected -- it now EMERGES from the Phase 3 voxel
+    solver (wall reverberation), to be measured at a probe cell in Step 8.
+
+  - PHASE 3 ACOUSTIC-REGIME / STAIRCASE CAVEATS: the voxel solver is LINEAR-ACOUSTIC (speed c, ~1/r),
+    so it reproduces geometry-dependent SHAPE / arrival / shielding faithfully but NOT the supersonic
+    near-field amplitude -- that stays the analytical model's job (Z ~ 20 transition, section 3.3 S5);
+    relative shielding is the point, absolute force/damage calibration is analytical. Cartesian
+    voxelization gives STAIRCASED boundaries (~O(dx); section 3.3 S4) -- finer dx or conformal/finite-
+    volume fitting (Bilbao 2013) is the higher-accuracy alternative, parked. Voxelization runs N^3
+    collision overlaps at detonation (a brief one-time cost; coarse grid for the preview).
 
 
 ================================================================================
 10. VERIFICATION
 ================================================================================
 
-  - Headless math/solver tests (41, must stay green): see section 5 "BUILD / TOOLCHAIN".
-    Tests call the exact production helpers (ComputePathBWaveformPressure,
-    ComputeRadialImpulseStrength, GetNormalizedBlastTime, ...) and assert paper-quoted anchors,
-    monotonicity, sign changes across phases, and model-selectability.
-  - In-editor PIE (L_TestPillar): press F to detonate; expanding shock shell + ground dust ring
-    track the red debug sphere; fragments fly outward (VelocityGain controls speed); charge mass
-    changes ring size and reach.
+  - Headless math/solver tests (61, must stay green): see section 5 "BUILD / TOOLCHAIN".
+    Tests call the exact production helpers (ComputePathBWaveformPressure, ComputeRadialImpulseStrength,
+    SampleFieldForce, AdvanceBlast, the FDTD plane-wave/stability/symmetry checks, ...) and assert
+    paper-quoted anchors, monotonicity, sign changes across phases, model-selectability, FDTD
+    propagation at c / CFL stability / reflection + absorption / 1/r decay / force shielding.
+  - In-editor PIE (L_TestPillar / L_Showcase_Wall): press F to detonate; expanding shock shell +
+    ground dust ring track the red debug sphere; fragments fly outward (VelocityGain controls speed);
+    charge mass changes ring size and reach. Phase 3: the AcousticSolver draws the voxelized solid
+    surface + a live pressure slice; objects behind a wall are shielded (less throw + less damage).
   - Per-step protocol: propose -> approve -> implement -> terminal Build.sh -> headless tests ->
     PIE confirm -> next step. Every step adds at least one test; nothing regresses.
 
@@ -678,3 +879,35 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
   - UFC 3-340-02 (DoD, 2008) -- surface-burst Mach-reflection factor; reflected cross-check.
   - Kingery & Bulmash (1984), ARBRL-TR-02555; Swisdak (1994) -- KB airblast polynomials (Step 12).
   - Held (1983) -- cylindrical charge directional fit (Phase 4).
+  - Bowen, Fletcher & Richmond (1968), DASA-2113 -- blast lung-injury curves (Step 8/7b thresholds).
+
+  PHASE 3 -- VOXEL ACOUSTIC HYBRID (links; cited inline in section 3.3 and AD-15..AD-19):
+  - Yee (1966), IEEE Trans. Antennas Propag. 14(3):302 -- original staggered-grid leapfrog (FDTD).
+  - Virieux (1986), Geophysics 51(4):889 -- staggered velocity-stress FDTD (mechanical analogue).
+  - Botteldooren (1995), J. Acoust. Soc. Am. 98(6):3302 -- canonical acoustic FDTD on a grid.
+  - Strang, MIT 18.086 OCW, "Wave Equation and Staggered Leapfrog":
+    https://ocw.mit.edu/courses/18-086-mathematical-methods-for-engineers-ii-spring-2006/8eaa23367474c809cc0816f24fdacc7f_am53.pdf
+  - Schneider, "Understanding the FDTD Method" (free text): https://eecs.wsu.edu/~schneidj/ufdtd/
+  - "Acoustic Wave Modeling Using 2D FDTD: Applications in Unreal Engine for Dynamic Sound Rendering,"
+    arXiv:2507.09376 (2025): https://arxiv.org/html/2507.09376v1   (same update eqs + CFL; UE precedent)
+  - Courant, Friedrichs & Lewy (1928) -- the CFL stability condition.
+  - Mur (1981), IEEE Trans. EMC 23(4):377 -- 1st-order absorbing boundary; built on Engquist & Majda
+    (1977) one-way wave eqs: https://en.wikipedia.org/wiki/Engquist%E2%80%93Majda_absorbing_boundary_condition
+    (worked example: https://www.ece.mcmaster.ca/faculty/bakr/ECE757/FDTD-III.pdf)
+  - Bilbao (2013), IEEE TASLP 21(7):1524 -- complex geometry / boundaries in FD-FV time-domain acoustics
+    (staircase vs fitted); Cangellaris & Wright (1991), IEEE TAP 39(10):1518 -- staircase-error analysis.
+  - Nooruddin & Turk (2003), IEEE TVCG 9(2):191 -- solid voxelization (inside/outside).
+  - Berenger (1994) JCP 114:185; Yuan et al. (1997) -- PML acoustic absorber (parked):
+    https://ieeexplore.ieee.org/document/655197/
+  - Sheaffer & Fazenda (2012), DAFx -- physically-constrained / additive FDTD acoustic source:
+    https://dafx12.york.ac.uk/papers/dafx12_submission_48.pdf
+  - "Blast wave kinematics: theory, experiments, and applications," Shock Waves (Springer, 2022) /
+    arXiv:2110.09488: https://arxiv.org/pdf/2110.09488   (shock->acoustic transition at Z ~ 20, 1/r)
+  - Isaac, ... Rigby et al. (2022/2023), "Blast wave interaction with structures -- an overview,"
+    Int. J. Prot. Struct.: https://journals.sagepub.com/doi/pdf/10.1177/20414196221118595 (barrier
+    diffraction / shielding); "Volume Integral of the Pressure Gradient and Archimedes' Principle,"
+    arXiv:1407.7562: https://arxiv.org/pdf/1407.7562 (net force = -integral grad p dV).
+  - Savioja (2010), DAFx-10: https://www.dafx.de/paper-archive/2010/DAFx10/Savioja_DAFx10_P43.pdf
+    (real-time 3D FDTD room acoustics); Webb & Bilbao (2011), IEEE ICASSP:
+    https://ieeexplore.ieee.org/document/5946404/ (GPU FDTD ~80x); Raghuvanshi et al. (2010), ACM TOG:
+    https://dl.acm.org/doi/10.1145/1778765.1778805 (precomputed wave acoustics for games).

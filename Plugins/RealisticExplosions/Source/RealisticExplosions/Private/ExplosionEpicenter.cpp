@@ -72,5 +72,12 @@ void AExplosionEpicenter::Detonate()
 	}
 
 	Solver->Detonate(Profile, GetActorLocation(), DetectBurstGeometry());
+
+	// Phase 3 Step 7b -- start the voxel acoustic field WITH the detonation so its geometry-aware
+	// forces + damage are synced to the blast (StartSolverWorker no-ops if the solver is disabled).
+	if (AcousticSolver)
+	{
+		AcousticSolver->StartSolverWorker(GetActorLocation());
+	}
 }
 

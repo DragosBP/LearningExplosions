@@ -2,8 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Templates/SubclassOf.h"
 #include "Voxel/AcousticFDTDSolver.h"
 #include "ExplosionAcousticSolverComponent.generated.h"
+
+class UDamageType;
 
 /**
  * Phase 3 -- the integration layer for the voxel acoustic hybrid solver. Owns the voxel grid + the
@@ -31,16 +34,53 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bDrawVoxelization = false;
 
+	/** Master switch for the whole Phase-3 acoustic system on this epicenter. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bEnableAcousticSolver = true;
+
+	/** Step 6 -- voxelize + start the FDTD worker automatically on BeginPlay (standalone preview). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bRunOnBeginPlay = true;
+
+	/** Draw a horizontal slice of the live pressure field (debug), coloured by |p|. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bDrawPressureField = false;
+
+	/** How long (s) the FDTD worker evolves the field. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "0.0"))
+	double BlastDuration_s = 0.5;
+
+	/** Step 7 -- apply geometry-aware forces (F = -grad p * gain) to rigid bodies inside the grid. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bDriveForces = true;
+
+	/** Step 7 -- gain converting -grad p (Pa/m) into a force (lumped effective volume; tune in PIE). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "0.0"))
+	double AcousticForceGain = 0.01;
+
+	/** Step 7b -- apply geometry-aware overpressure damage (per-actor peak |p|) at blast end. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bApplyFieldDamage = true;
+
 	/** Build the grid centred at Center and voxelize the scene collision into the solid mask. */
 	UFUNCTION(BlueprintCallable, Category = "Acoustic Solver")
 	void BuildAndVoxelize(const FVector& Center);
+
+	/** Voxelize around Center (if not already) and launch the async FDTD worker. */
+	UFUNCTION(BlueprintCallable, Category = "Acoustic Solver")
+	void StartSolverWorker(const FVector& Center);
 
 	/** Number of solid cells from the last voxelization (diagnostics). */
 	UFUNCTION(BlueprintPure, Category = "Acoustic Solver")
 	int32 GetSolidCellCount() const;
 
+	/** True if the worker is running AND WorldPos is inside the voxel grid (Path B defers to us). */
+	UFUNCTION(BlueprintPure, Category = "Acoustic Solver")
+	bool IsActiveAndContains(const FVector& WorldPos) const;
+
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType,
 		FActorComponentTickFunction* ThisTickFunction) override;
 
@@ -48,5 +88,27 @@ private:
 	FAcousticFDTDSolver Solver;
 	bool bVoxelized = false;
 
+	// Step 6 -- async worker (defined in the .cpp; raw pointer, deleted manually in StopSolverWorker),
+	// its thread, the sim-time clock, and a game-thread copy of the latest published pressure field.
+	class FAcousticFDTDWorker* Worker = nullptr;
+	FRunnableThread* WorkerThread = nullptr;
+	double BlastElapsed_s = 0.0;
+	double EffectiveCharge_kgTNT = 1.0;   // Step 7 -- read from the epicenter Profile at StartSolverWorker
+	FIntVector SourceCell = FIntVector::ZeroValue;
+	TArray<float> FieldSnapshot;
+
+	// Step 7b -- geometry-aware damage: per-actor peak local overpressure, applied once at blast end.
+	// Damage params cached from the epicenter Profile at StartSolverWorker.
+	TMap<TWeakObjectPtr<AActor>, float> PeakOverpressure_Pa;
+	bool bDamageApplied = false;
+	bool bProfileWantsDamage = true;
+	double CachedBaseBlastDamage = 100.0;
+	TSubclassOf<UDamageType> CachedBlastDamageType;
+
+	void StopSolverWorker();
+	void ApplyFieldForces();
+	void AccumulatePeakOverpressure();
+	void ApplyFieldDamage();
 	void DrawVoxelizationDebug() const;
+	void DrawPressureSliceDebug();
 };

@@ -10,6 +10,8 @@
 #include "Voxel/ExplosionVoxelGrid.h"     // Phase 3 Step 1
 #include "Voxel/AcousticFDTDSolver.h"     // Phase 3 Step 2
 #include "Voxel/VoxelizeScene.h"          // Phase 3 Step 5
+#include "Voxel/BlastFDTDDriver.h"        // Phase 3 Step 6
+#include "Voxel/FieldSampling.h"          // Phase 3 Step 7
 
 // Flag combo: tests run in editor AND when invoked via commandline ("Automation RunTests ...").
 // EngineFilter places them in the "Engine" category of the Session Frontend Automation tab.
@@ -1541,6 +1543,108 @@ bool FRX_Voxel_RasterizeSolidMask::RunTest(const FString&)
 	RasterizeSolidMask(G, AllSolid, [](const FVector&) { return true; });
 	int32 SolidCount = 0; for (const uint8 S : AllSolid) { SolidCount += (S != 0) ? 1 : 0; }
 	TestEqual(TEXT("full predicate -> all cells solid"), SolidCount, G.NumCells());
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 7 -- geometry-aware force sampling (F = -grad p * gain)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Field_ForceSampling,
+	"RealisticExplosions.Voxel.Field_ForceSampling", RX_TEST_FLAGS)
+bool FRX_Field_ForceSampling::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 10, 10, 10);   // dx = 10 cm = 0.1 m
+
+	// Linear pressure ramp p(i) = 100 * i (Pa) -> grad p in +x; force = -grad p * gain points to -x.
+	TArray<float> P; G.AllocateScalar(P);
+	for (int32 k = 0; k < 10; ++k)
+	for (int32 j = 0; j < 10; ++j)
+	for (int32 i = 0; i < 10; ++i)
+	{
+		P[G.Index(i, j, k)] = static_cast<float>(100.0 * i);
+	}
+	const double Gain = 1.0e-3;
+	const FVector Pos = G.CellCenterToWorld(5, 5, 5);
+
+	const FVector F = SampleFieldForce(G, P, Pos, Gain);
+	// grad p_x = (P(6)-P(4)) / (2*0.1) = (600-400)/0.2 = 1000 -> F.X = -1000 * 1e-3 = -1.0.
+	TestEqual(TEXT("force down-gradient F.X"), F.X, -1.0, 1.0e-4);
+	TestTrue(TEXT("F.Y ~ 0"), FMath::Abs(F.Y) < 1.0e-4);
+	TestTrue(TEXT("F.Z ~ 0"), FMath::Abs(F.Z) < 1.0e-4);
+
+	// Pressure sample = the cell value (P(5) = 500).
+	TestEqual(TEXT("pressure at cell"), SamplePressureAt(G, P, Pos), 500.0f, 1.0e-2f);
+
+	// Uniform field -> ~zero force (a flat, shielded region feels no push).
+	TArray<float> U; G.AllocateScalar(U);
+	for (float& V : U) { V = 7.0f; }
+	TestTrue(TEXT("uniform field -> ~0 force"), SampleFieldForce(G, U, Pos, Gain).IsNearlyZero());
+
+	// Outside the grid -> zero.
+	TestTrue(TEXT("outside grid -> 0 force"),
+		SampleFieldForce(G, P, FVector(-500, -500, -500), Gain).IsZero());
+	TestEqual(TEXT("outside grid -> 0 pressure"), SamplePressureAt(G, P, FVector(-500, -500, -500)), 0.0f, 1.0e-6f);
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 6 -- blast evolution driver (the synchronous core the worker runs)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_BlastEvolutionStable,
+	"RealisticExplosions.Voxel.FDTD_BlastEvolutionStable", RX_TEST_FLAGS)
+bool FRX_FDTD_BlastEvolutionStable::RunTest(const FString&)
+{
+	// AdvanceBlast injects the analytical source + steps the FDTD. Over the whole evolution the field
+	// must stay finite + bounded (stable), and a probe away from the source must register the wave.
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 1.0;
+
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 25.0, 32, 32, 32);   // dx = 25 cm
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+	const FIntVector Src(16, 16, 16);
+	const int32 ProbeI = 26;                                                // 10 cells = 2.5 m from source
+
+	float ProbeMax = 0.0f;
+	for (double T = 0.005; T <= 0.05 + 1e-9; T += 0.005)
+	{
+		AdvanceBlast(S, Src, W, EBlastGeometry::FreeAir, T);               // resumes from current step
+		ProbeMax = FMath::Max(ProbeMax, FMath::Abs(S.SamplePressure(ProbeI, 16, 16)));
+		const float M = S.MaxAbsPressure();
+		TestTrue(*FString::Printf(TEXT("field finite+bounded at T=%.3f (M=%.3g)"), T, M),
+			FMath::IsFinite(M) && M < 1.0e8f);
+	}
+	TestTrue(*FString::Printf(TEXT("probe registered the wave (max=%.3g)"), ProbeMax), ProbeMax > 1.0e-3f);
+	TestTrue(TEXT("solver advanced"), S.StepCount > 0);
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 7b -- geometry-aware damage fraction (from a local overpressure)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Overpressure_DamageFractionFromPressure,
+	"RealisticExplosions.Solver.Overpressure_DamageFractionFromPressure", RX_TEST_FLAGS)
+bool FRX_Overpressure_DamageFractionFromPressure::RunTest(const FString&)
+{
+	using S = UExplosionSolverComponent;
+	const double Thr = 35.0e3, Lethal = 300.0e3;
+
+	TestEqual(TEXT("0 at threshold"),    S::ComputeOverpressureDamageFractionFromPressure(Thr, Thr, Lethal),      0.0, 1e-9);
+	TestEqual(TEXT("0 below threshold"), S::ComputeOverpressureDamageFractionFromPressure(10.0e3, Thr, Lethal),   0.0, 1e-9);
+	TestEqual(TEXT("1 at lethal"),       S::ComputeOverpressureDamageFractionFromPressure(Lethal, Thr, Lethal),   1.0, 1e-9);
+	TestEqual(TEXT("1 above lethal"),    S::ComputeOverpressureDamageFractionFromPressure(500.0e3, Thr, Lethal),  1.0, 1e-9);
+	TestEqual(TEXT("~0.5 midway"),
+		S::ComputeOverpressureDamageFractionFromPressure(Thr + 0.5 * (Lethal - Thr), Thr, Lethal), 0.5, 1e-9);
+
+	// The free-field R/W overload must equal FromPressure(Pso(R,W)) -- the refactor is equivalent.
+	const double R = 3.0, W = 5.0;
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(UExplosionMathLibrary::ScaledDistance(R, W));
+	TestNearlyEqual(TEXT("R/W overload == FromPressure(Pso)"),
+		S::ComputeOverpressureDamageFraction(R, W, Thr, Lethal),
+		S::ComputeOverpressureDamageFractionFromPressure(Pso, Thr, Lethal), 1e-12);
 	return true;
 }
 

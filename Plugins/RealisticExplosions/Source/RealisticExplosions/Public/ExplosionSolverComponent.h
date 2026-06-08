@@ -11,6 +11,7 @@ class UExplosionProfile;
 class UBlastFieldNode_Friedlander;
 class UGeometryCollectionComponent;
 class UNiagaraComponent;
+class UExplosionAcousticSolverComponent;
 struct FChaosBreakEvent;
 
 /**
@@ -120,8 +121,16 @@ public:
 	                                        double OuterRadius_m, double DamageFalloff);
 
 	/**
+	 * Overpressure blast-injury fraction in [0,1]: a local overpressure ramped linearly from 0 at
+	 * PsoThreshold to 1 at PsoLethal (Bowen & Richmond). Phase 3 Step 7b feeds the geometry-aware
+	 * voxel peak |p| here so shielded actors take less damage.
+	 */
+	static double ComputeOverpressureDamageFractionFromPressure(double LocalOverpressure_Pa,
+	                                                            double PsoThreshold_Pa, double PsoLethal_Pa);
+
+	/**
 	 * Overpressure blast-injury fraction in [0,1]: the local Kinney-Graham Pso(Z) ramped linearly
-	 * from 0 at PsoThreshold to 1 at PsoLethal.
+	 * from 0 at PsoThreshold to 1 at PsoLethal (free-field; delegates to ...FromPressure).
 	 */
 	static double ComputeOverpressureDamageFraction(double Distance_m, double ChargeMass_kgTNT,
 	                                                double PsoThreshold_Pa, double PsoLethal_Pa);
@@ -242,6 +251,9 @@ protected:
 private:
 	UPROPERTY(Transient)
 	bool bActive = false;
+
+	/** Phase 3 Step 7 -- sibling acoustic solver (if present); Path B defers in-grid bodies to it. */
+	TWeakObjectPtr<UExplosionAcousticSolverComponent> AcousticSibling;
 
 	/**
 	 * Persistent UObject that carries Friedlander parameters. Allocated lazily on first Detonate

@@ -13,6 +13,7 @@
 #include "Engine/OverlapResult.h"           // full FOverlapResult definition (forward-declared in WorldCollision.h)
 #include "Engine/World.h"                   // GetWorld(), OverlapMultiByObjectType
 #include "GeometryCollection/GeometryCollectionComponent.h"           // Step 7 -- SetNotifyBreaks + OnChaosBreakEvent
+#include "ExplosionAcousticSolverComponent.h"                          // Phase 3 Step 7 -- in-grid Path B deferral
 #include "GeometryCollection/GeometryCollectionSimulationTypes.h"   // Step 8c -- EGeometryCollectionPhysicsTypeEnum
 #include "Physics/Experimental/ChaosEventType.h"                    // Step 7 -- FChaosBreakEvent payload
 #include "NiagaraFunctionLibrary.h"   // Phase 2 Step 2 -- SpawnSystemAtLocation
@@ -42,6 +43,9 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	BurstGeometry          = InGeometry;
 	SimTime_s              = 0.0;
 	EffectiveCharge_kgTNT  = InProfile->GetEffectiveTNTMass_kg();
+
+	// Phase 3 Step 7 -- cache the sibling acoustic solver (if any) so Path B can defer in-grid bodies.
+	AcousticSibling = GetOwner() ? GetOwner()->FindComponentByClass<UExplosionAcousticSolverComponent>() : nullptr;
 	if (InGeometry == EBlastGeometry::Surface)
 	{
 		EffectiveCharge_kgTNT = UExplosionMathLibrary::GroundReflectedMass(EffectiveCharge_kgTNT, true);
@@ -202,6 +206,13 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					}
 					AActor* A = Overlap.GetActor();
 					if (!A || A == Causer || Damaged.Contains(A))
+					{
+						continue;
+					}
+					// Phase 3 Step 7b -- actors inside the active voxel grid get GEOMETRY-AWARE damage
+					// from the acoustic field (applied at blast end); skip them here so the free-field
+					// analytical overpressure damage only covers actors OUTSIDE the grid.
+					if (AcousticSibling.IsValid() && AcousticSibling->IsActiveAndContains(A->GetActorLocation()))
 					{
 						continue;
 					}
@@ -489,18 +500,26 @@ double UExplosionSolverComponent::ComputeThermalDamageScale(
 	return FMath::Pow(Scale, DamageFalloff);
 }
 
+double UExplosionSolverComponent::ComputeOverpressureDamageFractionFromPressure(
+	double LocalOverpressure_Pa, double PsoThreshold_Pa, double PsoLethal_Pa)
+{
+	// Blast-injury fraction: overpressure ramped linearly from 0 at the injury threshold to 1 at the
+	// lethal overpressure (a defensible simplification of the Bowen & Richmond curves). Takes the
+	// local overpressure directly, so it works for the analytical Pso AND the geometry-aware voxel |p|.
+	if (PsoLethal_Pa <= PsoThreshold_Pa)
+	{
+		return (LocalOverpressure_Pa >= PsoLethal_Pa) ? 1.0 : 0.0;
+	}
+	return FMath::Clamp((LocalOverpressure_Pa - PsoThreshold_Pa) / (PsoLethal_Pa - PsoThreshold_Pa), 0.0, 1.0);
+}
+
 double UExplosionSolverComponent::ComputeOverpressureDamageFraction(
 	double Distance_m, double ChargeMass_kgTNT, double PsoThreshold_Pa, double PsoLethal_Pa)
 {
-	// Blast-injury fraction: the local Kinney-Graham Pso(Z) ramped linearly from 0 at the injury
-	// threshold to 1 at the lethal overpressure (a defensible simplification of the Bowen curves).
+	// Free-field analytical: the local Kinney-Graham Pso(Z) fed into the shared pressure->fraction ramp.
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
 	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
-	if (PsoLethal_Pa <= PsoThreshold_Pa)
-	{
-		return (Pso >= PsoLethal_Pa) ? 1.0 : 0.0;
-	}
-	return FMath::Clamp((Pso - PsoThreshold_Pa) / (PsoLethal_Pa - PsoThreshold_Pa), 0.0, 1.0);
+	return ComputeOverpressureDamageFractionFromPressure(Pso, PsoThreshold_Pa, PsoLethal_Pa);
 }
 
 double UExplosionSolverComponent::ComputeOverpressureInjuryRadius_m(double ChargeMass_kgTNT, double PsoThreshold_Pa)
@@ -629,6 +648,15 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		// (DispatchStrainField): radial-per-chunk and frame-rate-robust. Skip them here so Path B's
 		// per-tick uniform AddForce doesn't also drive the GC bluntly (non-radially) / doubly.
 		if (Prim->IsA<UGeometryCollectionComponent>())
+		{
+			continue;
+		}
+
+		// Phase 3 Step 7 -- bodies INSIDE the active voxel grid are driven by the geometry-aware
+		// acoustic field (shielding / diffraction); Path B is the free-field analytical fallback for
+		// bodies OUTSIDE the grid only. Skip in-grid bodies so they aren't double-pushed (and so the
+		// free-field straight-line push doesn't override the shielded result).
+		if (AcousticSibling.IsValid() && AcousticSibling->IsActiveAndContains(Prim->GetComponentLocation()))
 		{
 			continue;
 		}
