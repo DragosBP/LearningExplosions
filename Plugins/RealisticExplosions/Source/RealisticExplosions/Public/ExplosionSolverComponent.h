@@ -104,6 +104,17 @@ public:
 	static double ComputeChunkLaunchSpeed(double Distance_m, double ChargeMass_kgTNT,
 	                                      EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg);
 
+	/**
+	 * Phase 2D fix -- inward (suction / "implosion") specific-impulse magnitude for Path B, applied
+	 * INWARD once the positive phase ends. Returned as a fixed FRACTION of the outward impulse
+	 * (SuctionImpulseFraction * ComputeRadialImpulseStrength) so it shares the incident basis and is
+	 * guaranteed < i+ (net throw stays outward). The raw Rigby NegativeImpulse is reflected-
+	 * hemispherical basis and overcounts ~8x vs the incident i+ (it would re-create the suck-in bug),
+	 * so it is NOT used directly; a Z-dependent incident-basis i- is a later refinement. Static + pure.
+	 */
+	static double ComputeRadialSuctionImpulseStrength(double Distance_m, double ChargeMass_kgTNT,
+	                                                  EBlastGeometry Geometry, double VelocityGain);
+
 	// ===== Phase 2 Step 8 -- damage model (pure, static, headless-testable) =====
 
 	/** Thermal full-damage radius (m) = Brode fireball radius (inside the fireball = full burn). */
@@ -303,6 +314,14 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TSet<TObjectPtr<UGeometryCollectionComponent>> CrumbledGCs;
+
+	/**
+	 * Phase 2D fix -- per-body Path B impulse stage: 0 = none, 1 = outward push applied, 2 = inward
+	 * suction also applied. Each rigid body gets ONE outward impulse at wave arrival and ONE inward
+	 * (implosion) impulse at arrival + T+ -- frame-rate-independent, unlike the retired per-tick
+	 * force. Reset at each new Detonate.
+	 */
+	TMap<TWeakObjectPtr<UPrimitiveComponent>, uint8> BodyImpulseStage;
 
 	/**
 	 * Phase 2 Step 7b -- GCs crumbled on the PREVIOUS tick, awaiting their radial launch impulse.

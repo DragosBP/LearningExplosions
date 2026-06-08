@@ -12,10 +12,7 @@ traceable sources, not by hand-animated "stage prop" effects. Accuracy and valid
 prioritised over spectacle (this is a thesis deliverable). The engine is a Linux UE 5.7.4
 source build at /home/dragos/UnrealEngine.
 
-
-================================================================================
-1. SYSTEM DESIGN OVERVIEW
-================================================================================
+# 1. SYSTEM DESIGN OVERVIEW
 
 The plugin is built in three layers, deliberately separated so the physics can be unit-tested
 in isolation and reused independently of any scene:
@@ -92,9 +89,7 @@ Functionalities PLANNED:
   - Fragmentation, GPU voxel, modular destructible building, audio/camera/networking (Phase 5).
 
 
-================================================================================
-2. PROJECT STRUCTURE
-================================================================================
+# 2. PROJECT STRUCTURE
 
 Plugin root: Plugins/RealisticExplosions/
 
@@ -148,9 +143,7 @@ NOTE: a former dead "strain field" path (UBlastFieldNode_Strain + profile Strain
 in the Step 7b cleanup -- see sections 5 and 8.
 
 
-================================================================================
-3. PHYSICS AND FORMULAS
-================================================================================
+# 3. PHYSICS AND FORMULAS
 
 All formulas live in ExplosionMathLibrary.cpp as pure static functions and are exercised by the
 automation tests. SI units internally (meters, seconds, Pascals, kilograms). UE world units are
@@ -375,9 +368,7 @@ curves cannot. Files: Voxel/AcousticFDTDSolver, VoxelizeScene, BlastFDTDDriver, 
      Triton -- wave-based game audio (the precompute alternative). Used: FAcousticFDTDWorker (FRunnable).
 
 
-================================================================================
-4. ARCHITECTURAL DECISIONS (and why)
-================================================================================
+# 4. ARCHITECTURAL DECISIONS (and why)
 
 AD-1  PLUGIN FORM FACTOR, not project-internal code.
       Reusable across UE5 projects; clean module boundary; thesis-defensible packaging.
@@ -499,9 +490,7 @@ AD-19 ACOUSTIC COMPONENT AUTO-ATTACHED IN C++ (driver-crash workaround).
       (single source of truth) -- the earlier duplicate ChargeMass field was removed.
 
 
-================================================================================
-5. UNREAL ENGINE TOOLS / FUNCTIONALITIES USED (and where)
-================================================================================
+# 5. UNREAL ENGINE TOOLS / FUNCTIONALITIES USED (and where)
 
 CHAOS GEOMETRY COLLECTIONS (module GeometryCollectionEngine)
   - Modeling Mode -> Fracture (Uniform Voronoi) authored GC_TestPillar (editor tool).
@@ -573,9 +562,7 @@ BUILD / TOOLCHAIN
     -unattended -nopause -nullrhi -log ; authoritative tally in Saved/Logs/LearningExplosions.log.
 
 
-================================================================================
-6. BUILD DEPENDENCIES (RealisticExplosions.Build.cs)
-================================================================================
+# 6. BUILD DEPENDENCIES (RealisticExplosions.Build.cs)
 
 Public:  Core, PhysicsCore, Chaos, ChaosCore, ChaosSolverEngine, FieldSystemEngine,
          GeometryCollectionEngine, Niagara
@@ -590,9 +577,7 @@ voxelization + field forces/damage use Engine collision/overlap and GeometryColl
 deps). Phase 5's GPU voxel solver is the next expected dependency change (RHI/compute).
 
 
-================================================================================
-7. EXPLOSION PROFILES -- creation and parameter meaning
-================================================================================
+# 7. EXPLOSION PROFILES -- creation and parameter meaning
 
 A profile (UExplosionProfile : UDataAsset) is the reusable recipe for one explosive charge. One
 asset per preset (DA_TNT_1kg, DA_C4_2kg, ...).
@@ -666,9 +651,7 @@ component's OWN settings (grid extent / cell size, force gain, the enable/draw/r
 the component under "Acoustic Solver" -- full consolidation into one inspector is Phase 4.
 
 
-================================================================================
-8. PHASES AND STEPS
-================================================================================
+# 8. PHASES AND STEPS
 
 Five phases total. Phase 1 = analytical MVP [COMPLETE]; Phase 2 = Niagara + heat + realism, Steps
 1-12 [COMPLETE] (+ Phase 2D backlog); Phase 3 = voxel acoustic hybrid [IN PROGRESS, through Step 7b].
@@ -794,9 +777,7 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
   networking.
 
 
-================================================================================
-9. KNOWN ISSUES, LIMITATIONS, AND PARKED ITEMS
-================================================================================
+# 9. KNOWN ISSUES, LIMITATIONS, AND PARKED ITEMS
 
   - KARLOS R1-REFLECTED INSTABILITY (SCOPED FIX, Step 12): the spherical free-air REFLECTED
     decay-coefficient polynomial (Z < 2.0) underflowed to ~0 (paper's 5-decimal coefficients + large
@@ -840,9 +821,7 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
     collision overlaps at detonation (a brief one-time cost; coarse grid for the preview).
 
 
-================================================================================
-10. VERIFICATION
-================================================================================
+# 10. VERIFICATION
 
   - Headless math/solver tests (61, must stay green): see section 5 "BUILD / TOOLCHAIN".
     Tests call the exact production helpers (ComputePathBWaveformPressure, ComputeRadialImpulseStrength,
@@ -857,9 +836,7 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
     PIE confirm -> next step. Every step adds at least one test; nothing regresses.
 
 
-================================================================================
-11. SOURCE REFERENCES (locked thesis citation chain)
-================================================================================
+# 11. SOURCE REFERENCES (locked thesis citation chain)
 
   - Kinney & Graham (1985), "Explosive Shocks in Air" 2nd ed., Springer -- peak overpressure Pso(Z).
   - Kavicky et al. (2020) -- Kinney-Graham Pso restatement (Eq. 2).

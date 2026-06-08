@@ -30,12 +30,14 @@ class FAcousticFDTDWorker : public FRunnable
 {
 public:
 	FAcousticFDTDWorker(FAcousticFDTDSolver* InSolver, const FIntVector& InSourceCell,
-		double InChargeMass_kgTNT, EBlastGeometry InGeometry, double InMaxDuration_s)
+		double InChargeMass_kgTNT, EBlastGeometry InGeometry, double InMaxDuration_s,
+		const FIntVector& InProbeCell)
 		: Solver(InSolver)
 		, SourceCell(InSourceCell)
 		, ChargeMass_kgTNT(InChargeMass_kgTNT)
 		, Geometry(InGeometry)
 		, MaxDuration_s(InMaxDuration_s)
+		, ProbeCell(InProbeCell)
 	{}
 
 	virtual uint32 Run() override
@@ -52,7 +54,8 @@ public:
 			{
 				// Advance a bounded slice (<= 5 ms sim) then publish, so the game thread sees progress.
 				const double SliceTarget = FMath::Min(Target, SimT + 0.005);
-				UE::RealisticExplosions::Voxel::AdvanceBlast(*Solver, SourceCell, ChargeMass_kgTNT, Geometry, SliceTarget);
+				UE::RealisticExplosions::Voxel::AdvanceBlast(*Solver, SourceCell, ChargeMass_kgTNT,
+					Geometry, SliceTarget, ProbeCell, &ProbeHistory);
 				Publish();
 			}
 			else
@@ -79,11 +82,24 @@ public:
 		return true;
 	}
 
+	// Step 8b -- the fine-resolution probe history (one sample per solver step), published copy.
+	bool FetchProbeHistory(TArray<float>& Out)
+	{
+		FScopeLock Lock(&PublishLock);
+		if (PublishedProbe.Num() == 0)
+		{
+			return false;
+		}
+		Out = PublishedProbe;
+		return true;
+	}
+
 private:
 	void Publish()
 	{
 		FScopeLock Lock(&PublishLock);
 		Snapshot = Solver->Pressure;
+		PublishedProbe = ProbeHistory;   // Step 8b -- publish the fine probe history under the lock
 	}
 
 	FAcousticFDTDSolver* Solver = nullptr;
@@ -92,10 +108,14 @@ private:
 	EBlastGeometry Geometry = EBlastGeometry::FreeAir;
 	double MaxDuration_s = 0.5;
 
+	FIntVector          ProbeCell{ -1, -1, -1 };   // Step 8b -- probe cell (out of bounds = no recording)
+	TArray<float>       ProbeHistory;              // worker-thread accumulator (dt resolution)
+
 	std::atomic<double> ElapsedTarget{ 0.0 };
 	std::atomic<bool>   bStop{ false };
 	FCriticalSection    PublishLock;
 	TArray<float>       Snapshot;
+	TArray<float>       PublishedProbe;            // Step 8b -- published copy (under PublishLock)
 };
 
 // ---------------------------------------------------------------------------
@@ -174,15 +194,34 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 		}
 	}
 
-	// Step 7b -- reset geometry-aware damage tracking for this run.
+	// Step 7b/8 -- reset geometry-aware damage tracking + probe recording for this run.
 	PeakOverpressure_Pa.Reset();
-	bDamageApplied = false;
+	ProbeHistory.Reset();
+	bBlastEndHandled = false;
 
 	SourceCell     = Solver.Grid.WorldToCellClamped(Center);
 	BlastElapsed_s = 0.0;
 
+	// Step 8b -- resolve the probe CELL once from the Probe Actor (fixed for this run); the worker
+	// then records that cell every solver step (dt resolution). WorldToCell returns false if the
+	// marker is outside the grid -> warn and record nothing rather than clamp to a wrong edge cell.
+	FIntVector ProbeCell(-1, -1, -1);
+	if (bRecordProbe && ProbeActor)
+	{
+		int32 pi, pj, pk;
+		if (Solver.Grid.WorldToCell(ProbeActor->GetActorLocation(), pi, pj, pk))
+		{
+			ProbeCell = FIntVector(pi, pj, pk);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("RX Acoustic: Probe Actor is outside the voxel grid; no probe recorded."));
+		}
+	}
+
 	Worker = new FAcousticFDTDWorker(&Solver, SourceCell, EffectiveCharge_kgTNT,
-		EBlastGeometry::FreeAir, BlastDuration_s);
+		EBlastGeometry::FreeAir, BlastDuration_s, ProbeCell);
 	WorkerThread = FRunnableThread::Create(Worker, TEXT("RXAcousticFDTD"));
 }
 
@@ -230,19 +269,22 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 		DrawVoxelizationDebug();
 	}
 
-	// Fetch the latest published field once, then use it for forces / damage tracking / the debug slice.
-	if (Worker && (bDriveForces || bApplyFieldDamage || bDrawPressureField) && Worker->FetchSnapshot(FieldSnapshot))
+	// Fetch the latest published field once, then use it for forces / damage / probe / the debug slice.
+	if (Worker && (bDriveForces || bApplyFieldDamage || bRecordProbe || bDrawPressureField)
+		&& Worker->FetchSnapshot(FieldSnapshot))
 	{
 		if (bDriveForces)       { ApplyFieldForces(); }
 		if (bApplyFieldDamage)  { AccumulatePeakOverpressure(); }
+		if (bRecordProbe)       { RecordProbeSample(); }
 		if (bDrawPressureField) { DrawPressureSliceDebug(); }
 	}
 
-	// Apply the geometry-aware overpressure damage once, after the blast window has elapsed.
-	if (Worker && bApplyFieldDamage && !bDamageApplied && BlastElapsed_s >= BlastDuration_s)
+	// Once the blast window has elapsed: apply geometry-aware damage + report the probe (once).
+	if (Worker && !bBlastEndHandled && BlastElapsed_s >= BlastDuration_s)
 	{
-		ApplyFieldDamage();
-		bDamageApplied = true;
+		if (bApplyFieldDamage) { ApplyFieldDamage(); }
+		if (bRecordProbe)      { ReportProbe(); }
+		bBlastEndHandled = true;
 	}
 }
 
@@ -368,6 +410,57 @@ void UExplosionAcousticSolverComponent::ApplyFieldDamage()
 	UE_LOG(LogTemp, Display, TEXT("RX Acoustic: geometry-aware overpressure damage -> %d actor(s)."), Hit);
 }
 
+void UExplosionAcousticSolverComponent::RecordProbeSample()
+{
+	// Step 8b -- the pressure history is now recorded by the worker at dt resolution (see ReportProbe);
+	// the game-thread tick only draws the probe marker so you can see where it is measuring.
+	if (!ProbeActor)
+	{
+		return;
+	}
+	if (UWorld* World = GetWorld())
+	{
+		DrawDebugSphere(World, ProbeActor->GetActorLocation(), 15.0f, 8, FColor::Yellow,
+			/*bPersistent*/ false, /*LifeTime*/ -1.0f);
+	}
+}
+
+void UExplosionAcousticSolverComponent::ReportProbe()
+{
+	// Step 8b -- fetch the worker's fine-resolution (per-step) probe history and analyze it. Times are
+	// reconstructed from the solver timestep (one sample per dt), giving sub-ms resolution -- enough to
+	// resolve the direct pulse from the secondary (wall-reflection) peak.
+	TArray<float> Fine;
+	if (!Worker || !Worker->FetchProbeHistory(Fine) || Fine.Num() == 0)
+	{
+		if (bRecordProbe)
+		{
+			UE_LOG(LogTemp, Display,
+				TEXT("RX Acoustic probe: no samples (probe unset or outside the voxel grid)."));
+		}
+		return;
+	}
+	float DirectP = 0.0f, SecondaryP = 0.0f;
+	int32 DirectIdx = INDEX_NONE, SecondaryIdx = INDEX_NONE;
+	UE::RealisticExplosions::Voxel::AnalyzeReverberation(Fine, DirectP, DirectIdx, SecondaryP, SecondaryIdx);
+
+	const double dt_ms = Solver.dt_s * 1000.0;
+	const float T1 = (DirectIdx    != INDEX_NONE) ? static_cast<float>(DirectIdx    * dt_ms) : 0.0f;
+	const float T2 = (SecondaryIdx != INDEX_NONE) ? static_cast<float>(SecondaryIdx * dt_ms) : 0.0f;
+	if (SecondaryIdx != INDEX_NONE)
+	{
+		UE_LOG(LogTemp, Display,
+			TEXT("RX Acoustic probe: direct |p|=%.1f Pa @ %.1f ms; SECONDARY |p|=%.1f Pa @ %.1f ms (reverberation delay %.1f ms)."),
+			DirectP, T1, SecondaryP, T2, T2 - T1);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Display,
+			TEXT("RX Acoustic probe: direct |p|=%.1f Pa @ %.1f ms; no secondary peak detected (open / weakly reverberant)."),
+			DirectP, T1);
+	}
+}
+
 void UExplosionAcousticSolverComponent::DrawVoxelizationDebug() const
 {
 	const UWorld* World = GetWorld();
@@ -378,39 +471,61 @@ void UExplosionAcousticSolverComponent::DrawVoxelizationDebug() const
 	const FExplosionVoxelGrid& G = Solver.Grid;
 	const FVector BoxExtent(static_cast<float>(G.CellSize_cm * 0.5));
 
-	// Draw only SURFACE solid cells (a solid cell with >= 1 air / out-of-bounds neighbour) so we trace
-	// the wall surface, not the filled volume -- and cap the count (avoid the persistent-draw crash).
 	static const int32 DI[6] = { 1, -1, 0, 0, 0, 0 };
 	static const int32 DJ[6] = { 0, 0, 1, -1, 0, 0 };
 	static const int32 DK[6] = { 0, 0, 0, 0, 1, -1 };
-	const int32 MaxDraw = 3000;
-	int32 Drawn = 0;
 
-	for (int32 k = 0; k < G.Nz && Drawn < MaxDraw; ++k)
-	for (int32 j = 0; j < G.Ny && Drawn < MaxDraw; ++j)
-	for (int32 i = 0; i < G.Nx && Drawn < MaxDraw; ++i)
+	// SURFACE solid cell = a solid cell with >= 1 air / out-of-bounds neighbour (traces the wall
+	// surface, not the filled volume).
+	auto IsSurface = [&](int32 i, int32 j, int32 k) -> bool
 	{
 		if (Solver.Solid[G.Index(i, j, k)] == 0)
 		{
-			continue;
+			return false;
 		}
-		bool bSurface = false;
 		for (int32 n = 0; n < 6; ++n)
 		{
 			const int32 ni = i + DI[n], nj = j + DJ[n], nk = k + DK[n];
 			if (!G.InBounds(ni, nj, nk) || Solver.Solid[G.Index(ni, nj, nk)] == 0)
 			{
-				bSurface = true;
-				break;
+				return true;
 			}
 		}
-		if (!bSurface)
+		return false;
+	};
+
+	// Pass 1: count surface cells so the fixed draw budget spreads across ALL surfaces (floor + walls
+	// + ceiling) -- iterating bottom-up with a hard cap would otherwise spend it all on the floor.
+	int32 SurfCount = 0;
+	for (int32 k = 0; k < G.Nz; ++k)
+	for (int32 j = 0; j < G.Ny; ++j)
+	for (int32 i = 0; i < G.Nx; ++i)
+	{
+		if (IsSurface(i, j, k)) { ++SurfCount; }
+	}
+	if (SurfCount == 0)
+	{
+		return;
+	}
+	const int32 MaxDraw = 3000;
+	const int32 Stride  = FMath::Max(1, SurfCount / MaxDraw);
+
+	// Pass 2: draw every Stride-th surface cell (uniformly distributed over the whole shell).
+	int32 Seen = 0;
+	for (int32 k = 0; k < G.Nz; ++k)
+	for (int32 j = 0; j < G.Ny; ++j)
+	for (int32 i = 0; i < G.Nx; ++i)
+	{
+		if (!IsSurface(i, j, k))
+		{
+			continue;
+		}
+		if ((Seen++ % Stride) != 0)
 		{
 			continue;
 		}
 		DrawDebugBox(World, G.CellCenterToWorld(i, j, k), BoxExtent, FColor::Cyan,
 			/*bPersistent*/ false, /*LifeTime*/ -1.0f, /*DepthPriority*/ 0, /*Thickness*/ 1.0f);
-		++Drawn;
 	}
 }
 

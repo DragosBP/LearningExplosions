@@ -70,6 +70,9 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	CrumbledGCs.Reset();
 	PendingLaunchGCs.Reset();
 
+	// Phase 2D fix -- reset per-body Path B impulse staging (outward push + inward suction, once each).
+	BodyImpulseStage.Reset();
+
 	// Phase 2 Step 3 -- start the shock front at the fireball surface (Brode 1959) so the wave
 	// detaches from a physical radius rather than a singular Z=0, then (re)spawn the held shell.
 	// The front is integrated each tick in TickComponent; the shell reads it via User.Radius_cm.
@@ -454,6 +457,21 @@ double UExplosionSolverComponent::ComputeRadialImpulseStrength(
 	return iPlus * VelocityGain;
 }
 
+double UExplosionSolverComponent::ComputeRadialSuctionImpulseStrength(
+	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain)
+{
+	// Phase 2D fix -- the INWARD ("implosion") impulse for Path B, applied once the positive phase
+	// ends. We DELIBERATELY do NOT use the raw Rigby NegativeImpulse: it is reflected-hemispherical
+	// basis and at Z=1 gives i- ~ 8x the incident i+, which would suck the body in hard (the very bug
+	// we are fixing). Instead we take a fixed fraction of the (incident-basis) outward impulse -- the
+	// negative specific impulse is empirically a fraction of the positive in the near-to-mid field
+	// (~0.2-0.5; Rigby 2014) -- which keeps i- < i+ (net throw outward) on a consistent basis. A
+	// proper Z-dependent incident-basis i- is a later refinement (see plan parked items).
+	constexpr double SuctionImpulseFraction = 0.4;
+	return SuctionImpulseFraction
+		* ComputeRadialImpulseStrength(Distance_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+}
+
 double UExplosionSolverComponent::ComputeChunkLaunchSpeed(
 	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg)
 {
@@ -668,19 +686,40 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			continue;  // skip degenerate (co-located) cases
 		}
 
-		// Step 7 -- the full signed Friedlander blast pressure at THIS body's distance and the current
-		// sim time (positive = outward push on the front, negative = inward suction afterwards).
-		const double R_m       = Dist_cm * 0.01;
-		const double Pressure  = ComputePathBWaveformPressure(
-			R_m, SimTime_s, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->NegativePhaseModel);
-		const double Magnitude = Pressure * ActiveProfile->VelocityGain;   // signed force scale
-		MaxMagnitude = FMath::Max(MaxMagnitude, FMath::Abs(Magnitude));
+		// Phase 2D fix -- launch each body with TWO one-shot IMPULSES instead of a per-tick force
+		// (which is frame-rate-dependent for the sharp Friedlander transient -> the long suction lobe
+		// over-integrates and the body gets sucked in). (1) OUTWARD i+(Z) at wave arrival, then
+		// (2) INWARD i-(Z) ("implosion") once the positive phase ends. Both are analytical impulses
+		// (impulse-momentum, the GC-chunk model), so the result is frame-rate independent; i+ > i-
+		// keeps the net throw outward.
+		uint8& Stage = BodyImpulseStage.FindOrAdd(Prim, 0);
+		if (Stage >= 2)
+		{
+			continue;   // both impulses already delivered to this body
+		}
+		const double R_m   = Dist_cm * 0.01;
+		const double Z     = UExplosionMathLibrary::ScaledDistance(R_m, EffectiveCharge_kgTNT);
+		const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z);
+		const double Ta    = UExplosionMathLibrary::ArrivalTime(R_m, Pso);
+		const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, EffectiveCharge_kgTNT);
+		const FVector Dir  = Delta / Dist_cm;
 
-		const FVector Dir = Delta / Dist_cm;
-		// AddForce is in Newtons; called every tick -> integrates the per-tick waveform sample into a
-		// physical impulse (outward over the positive phase, inward over the negative phase).
-		Prim->AddForce(Dir * static_cast<float>(Magnitude), NAME_None, /*bAccelChange=*/ false);
-		++PushedCount;
+		if (Stage == 0 && SimTime_s >= Ta)   // (1) outward push when the front reaches this body
+		{
+			const double Sp = ComputeRadialImpulseStrength(
+				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain);
+			Prim->AddImpulse(Dir * static_cast<float>(Sp), NAME_None, /*bVelChange=*/ false);
+			Stage = 1;
+			++PushedCount;
+			MaxMagnitude = FMath::Max(MaxMagnitude, Sp);
+		}
+		if (Stage == 1 && SimTime_s >= Ta + Tplus)   // (2) inward suction (implosion) after T+
+		{
+			const double Sn = ComputeRadialSuctionImpulseStrength(
+				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain);
+			Prim->AddImpulse(-Dir * static_cast<float>(Sn), NAME_None, /*bVelChange=*/ false);
+			Stage = 2;
+		}
 
 		// Step 5d -- one-frame line from epicenter to each pushed chunk; red (near, pushed hard) ->
 		// green (far). LifeTime -1 = single frame, so these do NOT accumulate -- unlike the per-break
@@ -699,7 +738,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 	if (GEngine && bDrawDebugBlastRadius)
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 4, /*Time=*/ 2.0f, FColor::Orange,
-			FString::Printf(TEXT("RX Path B (overlap): Found=%d  Pushed=%d  MaxMag=%.0f"),
+			FString::Printf(TEXT("RX Path B (impulse): Found=%d  Launched=%d  MaxImp=%.0f"),
 				Overlaps.Num(), PushedCount, MaxMagnitude));
 	}
 }

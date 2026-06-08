@@ -25,4 +25,13 @@ namespace UE::RealisticExplosions::Voxel
 	/** Pressure (Pa) at WorldPos's cell; zero outside the grid. */
 	float SamplePressureAt(const FExplosionVoxelGrid& Grid, const TArray<float>& Pressure,
 		const FVector& WorldPos);
+
+	/**
+	 * Phase 3 (Step 8) -- analyse a probe pressure time-series for an emergent SECONDARY shock.
+	 * OutDirectPeak/Idx = the first significant |p| peak (direct arrival); OutSecondaryPeak/Idx = the
+	 * largest |p| peak AFTER the field has dipped back down (a wall-reflection rebound), or 0 / -1 if
+	 * none. A confined (reverberant) scene yields a secondary peak; an open scene does not. Pure.
+	 */
+	void AnalyzeReverberation(const TArray<float>& Pressure, float& OutDirectPeak, int32& OutDirectIdx,
+		float& OutSecondaryPeak, int32& OutSecondaryIdx);
 }

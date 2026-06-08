@@ -1144,6 +1144,46 @@ bool FRX_Calibration_ImpulseMomentumScaling::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_PathB_RigidBodyImpulseMomentum,
+	"RealisticExplosions.Solver.PathB_RigidBodyImpulseMomentum", RX_TEST_FLAGS)
+bool FRX_PathB_RigidBodyImpulseMomentum::RunTest(const FString&)
+{
+	// Phase 2D fix -- Path B rigid bodies now launch via the same impulse-momentum model as the GC
+	// chunks (one OUTWARD i+ impulse), plus a smaller INWARD i- ("implosion") impulse. Verify both
+	// strength helpers: positive, distance-falloff, linear in gain, and i- < i+ (net throw outward).
+	using S = UExplosionSolverComponent;
+	const double W = 1.0, gain = 1.0;
+	const EBlastGeometry G = EBlastGeometry::FreeAir;
+
+	// OUTWARD impulse (shared with the chunk launch).
+	const double Sp1  = S::ComputeRadialImpulseStrength(1.0,  W, G, gain);
+	const double Sp5  = S::ComputeRadialImpulseStrength(5.0,  W, G, gain);
+	const double Sp10 = S::ComputeRadialImpulseStrength(10.0, W, G, gain);
+	TestTrue(TEXT("outward impulse positive"), Sp1 > 0.0);
+	TestTrue(TEXT("outward impulse decreases with distance"), Sp1 > Sp5 && Sp5 > Sp10);
+	TestNearlyEqual(TEXT("outward impulse linear in gain"),
+		S::ComputeRadialImpulseStrength(1.0, W, G, 2.0 * gain), 2.0 * Sp1, FMath::Abs(Sp1) * 1e-9);
+
+	// INWARD suction impulse = a fixed FRACTION of the outward impulse (same incident basis), so it is
+	// guaranteed < i+ (net throw outward) and shares i+'s distance-falloff + gain-linearity.
+	const double Sn1  = S::ComputeRadialSuctionImpulseStrength(1.0,  W, G, gain);
+	const double Sn5  = S::ComputeRadialSuctionImpulseStrength(5.0,  W, G, gain);
+	TestTrue(TEXT("suction impulse positive"), Sn1 > 0.0);
+	TestTrue(TEXT("suction impulse decreases with distance"), Sn1 > Sn5);
+	TestNearlyEqual(TEXT("suction impulse linear in gain"),
+		S::ComputeRadialSuctionImpulseStrength(1.0, W, G, 2.0 * gain), 2.0 * Sn1, FMath::Abs(Sn1) * 1e-9);
+
+	// i- is a fraction of i+ at the same range -> the net throw stays OUTWARD (no hard pull-in artifact).
+	TestTrue(*FString::Printf(TEXT("suction < push so net outward (i-=%.3g < i+=%.3g)"), Sn1, Sp1),
+		Sn1 < Sp1);
+	TestTrue(TEXT("suction is a fixed fraction of push"), FMath::IsNearlyEqual(Sn1 / Sp1, 0.4, 1e-6));
+
+	// Defensive: degenerate inputs -> 0.
+	TestNearlyEqual(TEXT("zero distance -> 0"), S::ComputeRadialSuctionImpulseStrength(0.0, W, G, gain), 0.0, 1e-12);
+	TestNearlyEqual(TEXT("zero charge -> 0"),   S::ComputeRadialSuctionImpulseStrength(1.0, 0.0, G, gain), 0.0, 1e-12);
+	return true;
+}
+
 // ===========================================================================
 // Phase 3 Step 1 -- voxel grid data structure
 // ===========================================================================
@@ -1645,6 +1685,119 @@ bool FRX_Overpressure_DamageFractionFromPressure::RunTest(const FString&)
 	TestNearlyEqual(TEXT("R/W overload == FromPressure(Pso)"),
 		S::ComputeOverpressureDamageFraction(R, W, Thr, Lethal),
 		S::ComputeOverpressureDamageFractionFromPressure(Pso, Thr, Lethal), 1e-12);
+	return true;
+}
+
+// ===========================================================================
+// Phase 3 Step 8 -- confined reverberation (secondary shock) + doorway channelling
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_SecondaryShockEmerges,
+	"RealisticExplosions.Voxel.FDTD_SecondaryShockEmerges", RX_TEST_FLAGS)
+bool FRX_FDTD_SecondaryShockEmerges::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 1.0;
+
+	// Rigid (confined) box. The probe sees the DIRECT pulse, then a SECONDARY pulse -- the wave
+	// rebounding off a wall. The secondary must arrive at the GEOMETRIC reflection time, proving it is
+	// a wall echo (emergent reverberation), not the source. (Note: the absorbing boundary is a poor
+	// "open" control here -- Mur 1st-order reflects strongly at low Courant -- so we tie the secondary
+	// to the reflection PATH instead.)
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 48, 48, 1);   // 2D, dx = 10 cm, rigid edges
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+	const FIntVector Src(12, 24, 0);
+	const FVector ProbePos = G.CellCenterToWorld(36, 24, 0);   // direct path = 24 cells
+
+	TArray<float> Rec;
+	for (int32 n = 1; n <= 300; ++n)
+	{
+		AdvanceBlast(S, Src, W, EBlastGeometry::FreeAir, n * S.dt_s);
+		Rec.Add(SamplePressureAt(S.Grid, S.Pressure, ProbePos));
+	}
+
+	float DirectP, SecondaryP; int32 DirectIdx, SecondaryIdx;
+	AnalyzeReverberation(Rec, DirectP, DirectIdx, SecondaryP, SecondaryIdx);
+
+	TestTrue(TEXT("direct peak detected"), DirectIdx != INDEX_NONE && DirectP > 0.0f);
+	TestTrue(*FString::Printf(TEXT("secondary (reflection) peak present (%.1f%% of direct)"),
+		(DirectP > 0.0f ? 100.0f * SecondaryP / DirectP : 0.0f)),
+		SecondaryIdx != INDEX_NONE && SecondaryP > 0.2f * DirectP);
+
+	// The secondary must be clearly SEPARATED in time from the direct (t2 >> t1). In a rigid box the
+	// source has stopped by T+ (~17 steps) and the direct passes by ~step 90, so ANY strong peak this
+	// much later is necessarily a wall reflection -- emergent reverberation. (Which multi-bounce
+	// reflection is largest is geometry-dependent, so we bound separation, not an exact path.)
+	const double Ratio = (DirectIdx > 0) ? static_cast<double>(SecondaryIdx) / static_cast<double>(DirectIdx) : 0.0;
+	TestTrue(*FString::Printf(TEXT("secondary clearly later than direct (t2/t1 = %.2f)"), Ratio),
+		Ratio > 1.3 && Ratio < 4.5);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_DoorwayDiffraction,
+	"RealisticExplosions.Voxel.FDTD_DoorwayDiffraction", RX_TEST_FLAGS)
+bool FRX_FDTD_DoorwayDiffraction::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 1.0;
+
+	// A full solid wall splits the grid; the far side gets the blast ONLY through a doorway gap.
+	auto RunFarSide = [&](bool bDoorway) -> float
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 64, 48, 1);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+		S.SetAbsorbingBoundaries(true);   // open box so only the wall matters (no reverberation confound)
+		for (int32 j = 0; j < 48; ++j)
+		{
+			const bool bGap = bDoorway && (j >= 20 && j < 28);   // doorway opening
+			if (!bGap) { S.SetSolid(32, j, 0, true); }
+		}
+		const FIntVector Src(10, 24, 0);
+		const FVector FarPos = G.CellCenterToWorld(50, 24, 0);   // behind the wall / doorway
+		float Peak = 0.0f;
+		for (int32 n = 1; n <= 300; ++n)
+		{
+			AdvanceBlast(S, Src, W, EBlastGeometry::FreeAir, n * S.dt_s);
+			Peak = FMath::Max(Peak, FMath::Abs(SamplePressureAt(S.Grid, S.Pressure, FarPos)));
+		}
+		return Peak;
+	};
+
+	const float PeakDoor   = RunFarSide(true);
+	const float PeakNoDoor = RunFarSide(false);
+	TestTrue(*FString::Printf(TEXT("doorway delivers signal to the far side (%.3g)"), PeakDoor), PeakDoor > 1.0e-2f);
+	TestTrue(*FString::Printf(TEXT("solid wall blocks the far side (%.3g)"), PeakNoDoor), PeakNoDoor < 0.25f * PeakDoor);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_ProbeRecordsFineHistory,
+	"RealisticExplosions.Voxel.FDTD_ProbeRecordsFineHistory", RX_TEST_FLAGS)
+bool FRX_FDTD_ProbeRecordsFineHistory::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 1.0;
+
+	// Step 8b -- AdvanceBlast's built-in probe records the probe cell EVERY solver step (dt resolution),
+	// not once per game frame. In a rigid box that fine history must (a) hold ~one sample per step and
+	// (b) let AnalyzeReverberation resolve the direct pulse + the secondary (wall-reflection) peak.
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 48, 48, 1);   // rigid box, dx = 10 cm
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+	const FIntVector Src(12, 24, 0);
+	const FIntVector ProbeCell(36, 24, 0);
+
+	const int32 Steps = 300;
+	TArray<float> Probe;
+	AdvanceBlast(S, Src, W, EBlastGeometry::FreeAir, Steps * S.dt_s, ProbeCell, &Probe);
+
+	TestTrue(*FString::Printf(TEXT("fine history has ~one sample/step (got %d, expected ~%d)"),
+		Probe.Num(), Steps), Probe.Num() >= 250);
+
+	float DirectP, SecondaryP; int32 DirectIdx, SecondaryIdx;
+	AnalyzeReverberation(Probe, DirectP, DirectIdx, SecondaryP, SecondaryIdx);
+	TestTrue(TEXT("direct peak detected in the fine history"), DirectIdx != INDEX_NONE && DirectP > 0.0f);
+	TestTrue(*FString::Printf(TEXT("secondary peak resolved (%.1f%% of direct, idx %d > %d)"),
+		(DirectP > 0.0f ? 100.0f * SecondaryP / DirectP : 0.0f), SecondaryIdx, DirectIdx),
+		SecondaryIdx != INDEX_NONE && SecondaryP > 0.2f * DirectP && SecondaryIdx > DirectIdx);
 	return true;
 }
 

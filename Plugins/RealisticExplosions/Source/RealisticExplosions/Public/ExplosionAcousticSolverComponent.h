@@ -7,6 +7,7 @@
 #include "ExplosionAcousticSolverComponent.generated.h"
 
 class UDamageType;
+class AActor;
 
 /**
  * Phase 3 -- the integration layer for the voxel acoustic hybrid solver. Owns the voxel grid + the
@@ -62,6 +63,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bApplyFieldDamage = true;
 
+	/** Step 8 -- record the pressure time-history at a probe and log the direct + secondary peak. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bRecordProbe = false;
+
+	/**
+	 * Probe marker: drag any Actor into the level where you want to measure, then assign it here. The
+	 * probe samples the pressure field at THIS actor's world location (must lie inside the voxel grid).
+	 * Used only when Record Probe is on; if unset, nothing is recorded.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	TObjectPtr<AActor> ProbeActor = nullptr;
+
 	/** Build the grid centred at Center and voxelize the scene collision into the solid mask. */
 	UFUNCTION(BlueprintCallable, Category = "Acoustic Solver")
 	void BuildAndVoxelize(const FVector& Center);
@@ -100,15 +113,21 @@ private:
 	// Step 7b -- geometry-aware damage: per-actor peak local overpressure, applied once at blast end.
 	// Damage params cached from the epicenter Profile at StartSolverWorker.
 	TMap<TWeakObjectPtr<AActor>, float> PeakOverpressure_Pa;
-	bool bDamageApplied = false;
+	bool bBlastEndHandled = false;          // applies field damage + reports the probe once at blast end
 	bool bProfileWantsDamage = true;
 	double CachedBaseBlastDamage = 100.0;
 	TSubclassOf<UDamageType> CachedBlastDamageType;
+
+	// Step 8b -- probe reverberation readout. The fine (per-solver-step) history lives on the worker;
+	// ReportProbe fetches it. ProbeHistory is kept only as a reset-tracked scratch buffer.
+	TArray<float> ProbeHistory;
 
 	void StopSolverWorker();
 	void ApplyFieldForces();
 	void AccumulatePeakOverpressure();
 	void ApplyFieldDamage();
+	void RecordProbeSample();
+	void ReportProbe();
 	void DrawVoxelizationDebug() const;
 	void DrawPressureSliceDebug();
 };
