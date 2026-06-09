@@ -1834,6 +1834,84 @@ bool FRX_FDTD_FieldImpulseOutward::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_SphericalSymmetry3D,
+	"RealisticExplosions.Voxel.FDTD_SphericalSymmetry3D", RX_TEST_FLAGS)
+bool FRX_FDTD_SphericalSymmetry3D::RunTest(const FString&)
+{
+	// Step 9 -- the solver is genuinely full-3D (not 2D layers): a centred monopole in a cubic grid must
+	// be ISOTROPIC, i.e. the peak |p| at equal radius along +X, +Y and +Z is the same (the stencil
+	// treats all three axes identically). This is the 3D validation the suite was missing.
+	const double c = 343.0, rho = 1.225;
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 64, 64, 64);
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+
+	const FIntVector Center(32, 32, 32);
+	const int32 R = 16;
+	float Px = 0.0f, Py = 0.0f, Pz = 0.0f;
+	for (int32 n = 0; n < 120; ++n)
+	{
+		const double Tg = FMath::Exp(-0.5 * FMath::Square((n - 8) / 3.0));   // brief temporal pulse
+		S.AddSoftSource(Center, 2.0, static_cast<float>(Tg));
+		S.Step();
+		Px = FMath::Max(Px, FMath::Abs(S.SamplePressure(32 + R, 32, 32)));
+		Py = FMath::Max(Py, FMath::Abs(S.SamplePressure(32, 32 + R, 32)));
+		Pz = FMath::Max(Pz, FMath::Abs(S.SamplePressure(32, 32, 32 + R)));
+	}
+	TestTrue(*FString::Printf(TEXT("all 3 axial probes got signal (%.3g, %.3g, %.3g)"), Px, Py, Pz),
+		Px > 1.0e-4f && Py > 1.0e-4f && Pz > 1.0e-4f);
+
+	const float Mean = (Px + Py + Pz) / 3.0f;
+	const float Dev  = FMath::Max3(FMath::Abs(Px - Mean), FMath::Abs(Py - Mean), FMath::Abs(Pz - Mean));
+	TestTrue(*FString::Printf(TEXT("isotropic: max axial deviation %.2f%% (X=%.4g Y=%.4g Z=%.4g)"),
+		(Mean > 0.0f ? 100.0f * Dev / Mean : 0.0f), Px, Py, Pz), Dev <= 0.05f * Mean);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_GroundPlaneReflects,
+	"RealisticExplosions.Voxel.FDTD_GroundPlaneReflects", RX_TEST_FLAGS)
+bool FRX_FDTD_GroundPlaneReflects::RunTest(const FString&)
+{
+	// Step 9 -- a rigid ground plane (sub-ground cells marked solid) must REINFORCE the field near the
+	// ground vs the same blast in free air (pressure ~doubles at a rigid wall -> ground reflection /
+	// near-ground Mach-stem-like reinforcement). Two identical 3D solvers, one with a ground plane.
+	const double c = 343.0, rho = 1.225;
+	const int32 KGround = 8;                 // cells k < KGround are solid in the plane case
+	const FIntVector Src(24, 24, 20);        // source well above the plane
+	const FIntVector Probe(24, 24, KGround); // first AIR cell directly above the rigid ground
+
+	auto RunCase = [&](bool bGround) -> float
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 48, 48, 48);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+		if (bGround)
+		{
+			for (int32 k = 0; k < KGround; ++k)
+			for (int32 j = 0; j < G.Ny; ++j)
+			for (int32 i = 0; i < G.Nx; ++i)
+			{
+				S.SetSolid(i, j, k, true);
+			}
+		}
+		float Peak = 0.0f;
+		for (int32 n = 0; n < 160; ++n)
+		{
+			const double Tg = FMath::Exp(-0.5 * FMath::Square((n - 8) / 3.0));
+			S.AddSoftSource(Src, 2.0, static_cast<float>(Tg));
+			S.Step();
+			Peak = FMath::Max(Peak, FMath::Abs(S.SamplePressure(Probe.X, Probe.Y, Probe.Z)));
+		}
+		return Peak;
+	};
+
+	const float PeakFree   = RunCase(/*bGround*/ false);
+	const float PeakGround = RunCase(/*bGround*/ true);
+
+	TestTrue(*FString::Printf(TEXT("free-air probe got signal (%.4g)"), PeakFree), PeakFree > 1.0e-4f);
+	TestTrue(*FString::Printf(TEXT("ground plane reinforces near-ground peak (%.4g > %.4g)"),
+		PeakGround, PeakFree), PeakGround > 1.3f * PeakFree);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Field_PressureToDebugColor,
 	"RealisticExplosions.Voxel.Field_PressureToDebugColor", RX_TEST_FLAGS)
 bool FRX_Field_PressureToDebugColor::RunTest(const FString&)

@@ -17,6 +17,7 @@
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 #include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
 #include "Misc/ScopeLock.h"
 #include <atomic>
 
@@ -182,10 +183,26 @@ void UExplosionAcousticSolverComponent::EndPlay(const EEndPlayReason::Type EndPl
 void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
 {
 	const double Extent_cm = GridExtent_m * 100.0;
-	const double dx        = FMath::Max(CellSize_cm, 1.0);
-	const int32  N         = FMath::Max(1, FMath::RoundToInt((2.0 * Extent_cm) / dx));
-	const FVector Origin   = Center - FVector(Extent_cm);
+	double      dx         = FMath::Max(CellSize_cm, 1.0);
+	int32       N          = FMath::Max(1, FMath::RoundToInt((2.0 * Extent_cm) / dx));
 
+	// Step 9 -- real-time cell budget: cells grow as N^3, so a fine cell-size on a big extent can blow
+	// past what the CPU can step in real time. Cap N to the budget by COARSENING dx (extent preserved).
+	const int64 Budget = FMath::Max((int64)MaxVoxelCells, (int64)1);
+	if ((int64)N * N * N > Budget)
+	{
+		const int32 NBudget = FMath::Max(1, (int32)FMath::Pow((double)Budget, 1.0 / 3.0));
+		const double dxBudget = (2.0 * Extent_cm) / NBudget;
+		UE_LOG(LogTemp, Warning,
+			TEXT("RX Acoustic: requested %dx%dx%d (dx=%.1f cm, %lld cells) exceeds MaxVoxelCells=%lld; "
+			     "coarsening to %dx%dx%d (dx=%.1f cm, %lld cells)."),
+			N, N, N, dx, (int64)N * N * N, Budget,
+			NBudget, NBudget, NBudget, dxBudget, (int64)NBudget * NBudget * NBudget);
+		N  = NBudget;
+		dx = dxBudget;
+	}
+
+	const FVector Origin = Center - FVector(Extent_cm);
 	FExplosionVoxelGrid Grid;
 	Grid.Init(Origin, dx, N, N, N);
 	Solver.Init(Grid,
@@ -200,12 +217,62 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
 	if (AActor* OwnerActor = GetOwner()) { IgnoreActors.Add(OwnerActor); }
 	if (ProbeActor) { IgnoreActors.Add(ProbeActor); }
 
+	const double VoxelT0 = FPlatformTime::Seconds();
 	UE::RealisticExplosions::Voxel::VoxelizeSceneIntoMask(GetWorld(), Solver.Grid, Solver.Solid,
 		ECC_WorldStatic, IgnoreActors);
+	const double Voxel_ms = (FPlatformTime::Seconds() - VoxelT0) * 1000.0;
+
+	// Step 9 -- rigid ground plane so surface bursts reflect off the ground (no-op if ground is below
+	// the grid). Done before bVoxelized so GetSolidCellCount() reflects the final mask in the log.
+	if (bReflectGround)
+	{
+		StampGroundPlane(Center, Extent_cm);
+	}
 	bVoxelized = true;
 
-	UE_LOG(LogTemp, Display, TEXT("RX Acoustic: voxelized %dx%dx%d grid (dx=%.1f cm), %d solid cells."),
-		N, N, N, dx, GetSolidCellCount());
+	UE_LOG(LogTemp, Display,
+		TEXT("RX Acoustic: voxelized %dx%dx%d grid (dx=%.1f cm) in %.1f ms, %d solid cells."),
+		N, N, N, dx, Voxel_ms, GetSolidCellCount());
+}
+
+void UExplosionAcousticSolverComponent::StampGroundPlane(const FVector& Center, double Extent_cm)
+{
+	UWorld* World = GetWorld();
+	const FExplosionVoxelGrid& G = Solver.Grid;
+	if (!World || !G.IsValid())
+	{
+		return;
+	}
+
+	// Find the ground directly below the epicenter (ignore the owner + probe marker, like voxelization).
+	FCollisionQueryParams Params(FName(TEXT("RXGroundTrace")), /*bTraceComplex*/ false);
+	if (AActor* OwnerActor = GetOwner()) { Params.AddIgnoredActor(OwnerActor); }
+	if (ProbeActor) { Params.AddIgnoredActor(ProbeActor); }
+
+	FHitResult Hit;
+	const FVector Start = Center;
+	const FVector End   = Center - FVector(0.0, 0.0, Extent_cm);   // trace down to the grid's bottom
+	if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, Params))
+	{
+		return;   // no ground within the grid (e.g. high air burst) -> no plane
+	}
+	const double GroundZ = Hit.ImpactPoint.Z;
+
+	// Mark every cell layer whose centre sits below the ground as solid (a rigid sub-ground half-space;
+	// its top face is the reflecting ground). One Z-pass; cheap vs voxelization.
+	for (int32 k = 0; k < G.Nz; ++k)
+	{
+		const double CenterZ = G.Origin.Z + (k + 0.5) * G.CellSize_cm;
+		if (CenterZ >= GroundZ)
+		{
+			continue;
+		}
+		for (int32 j = 0; j < G.Ny; ++j)
+		for (int32 i = 0; i < G.Nx; ++i)
+		{
+			Solver.SetSolid(i, j, k, true);
+		}
+	}
 }
 
 void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)

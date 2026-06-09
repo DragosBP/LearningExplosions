@@ -31,6 +31,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "1.0"))
 	double CellSize_cm = 25.0;
 
+	/** Step 9 -- real-time budget: max total voxel cells (Nx*Ny*Nz). If the authored extent/cell-size
+	 *  exceeds this, the cell size is coarsened (extent preserved) and a warning is logged. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "1000"))
+	int32 MaxVoxelCells = 250000;
+
+	/** Step 9 -- add a rigid ground plane to the voxel field at the ground below the epicenter (downward
+	 *  WorldStatic trace), so surface bursts reflect off the ground. No-op if the ground is below the
+	 *  grid (high air burst). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bReflectGround = true;
+
 	/** Draw the voxelized solid wall surface (debug preview). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bDrawVoxelization = false;
@@ -134,6 +145,7 @@ private:
 	TArray<float> PeakField;
 
 	void StopSolverWorker();
+	void StampGroundPlane(const FVector& Center, double Extent_cm);   // Step 9 -- rigid ground reflector
 	void ApplyFieldImpulses();   // Phase 2D -- one-shot integrated field impulse at blast end
 	void AccumulatePeakOverpressure();
 	void ApplyFieldDamage();
