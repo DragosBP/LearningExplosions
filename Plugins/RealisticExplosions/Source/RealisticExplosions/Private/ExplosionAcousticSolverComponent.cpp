@@ -31,13 +31,14 @@ class FAcousticFDTDWorker : public FRunnable
 public:
 	FAcousticFDTDWorker(FAcousticFDTDSolver* InSolver, const FIntVector& InSourceCell,
 		double InChargeMass_kgTNT, EBlastGeometry InGeometry, double InMaxDuration_s,
-		const FIntVector& InProbeCell)
+		const FIntVector& InProbeCell, bool bInAccumulateImpulse)
 		: Solver(InSolver)
 		, SourceCell(InSourceCell)
 		, ChargeMass_kgTNT(InChargeMass_kgTNT)
 		, Geometry(InGeometry)
 		, MaxDuration_s(InMaxDuration_s)
 		, ProbeCell(InProbeCell)
+		, bAccumulateImpulse(bInAccumulateImpulse)
 	{}
 
 	virtual uint32 Run() override
@@ -45,6 +46,12 @@ public:
 		if (!Solver || Solver->dt_s <= 0.0)
 		{
 			return 0;
+		}
+		// Phase 2D -- allocate the per-cell impulse integral up front (zeroed) so AdvanceBlast can
+		// accumulate (-grad p) * dt into it at FDTD resolution; only when forces are driven.
+		if (bAccumulateImpulse)
+		{
+			ImpulseAccum.Init(FVector3f::ZeroVector, Solver->Grid.NumCells());
 		}
 		while (!bStop.load() && Solver->StepCount * Solver->dt_s < MaxDuration_s)
 		{
@@ -55,7 +62,8 @@ public:
 				// Advance a bounded slice (<= 5 ms sim) then publish, so the game thread sees progress.
 				const double SliceTarget = FMath::Min(Target, SimT + 0.005);
 				UE::RealisticExplosions::Voxel::AdvanceBlast(*Solver, SourceCell, ChargeMass_kgTNT,
-					Geometry, SliceTarget, ProbeCell, &ProbeHistory);
+					Geometry, SliceTarget, ProbeCell, &ProbeHistory,
+					bAccumulateImpulse ? &ImpulseAccum : nullptr);
 				Publish();
 			}
 			else
@@ -64,7 +72,13 @@ public:
 			}
 		}
 		Publish();
-		bFinished.store(true);   // full duration simulated -> the probe/damage report may now read it
+		// Phase 2D -- publish the completed impulse integral once (we apply it once at blast end).
+		if (bAccumulateImpulse)
+		{
+			FScopeLock Lock(&PublishLock);
+			PublishedImpulse = ImpulseAccum;
+		}
+		bFinished.store(true);   // full duration simulated -> the probe/damage/impulse report may read it
 		return 0;
 	}
 
@@ -98,6 +112,18 @@ public:
 		return true;
 	}
 
+	// Phase 2D -- the completed per-cell impulse integral (published once at blast end).
+	bool FetchImpulseField(TArray<FVector3f>& Out)
+	{
+		FScopeLock Lock(&PublishLock);
+		if (PublishedImpulse.Num() == 0)
+		{
+			return false;
+		}
+		Out = PublishedImpulse;
+		return true;
+	}
+
 private:
 	void Publish()
 	{
@@ -115,12 +141,16 @@ private:
 	FIntVector          ProbeCell{ -1, -1, -1 };   // Step 8b -- probe cell (out of bounds = no recording)
 	TArray<float>       ProbeHistory;              // worker-thread accumulator (dt resolution)
 
+	bool                bAccumulateImpulse = false;   // Phase 2D -- integrate the per-cell impulse field
+	TArray<FVector3f>   ImpulseAccum;                 // worker-thread accumulator: integral (-grad p) dt
+
 	std::atomic<double> ElapsedTarget{ 0.0 };
 	std::atomic<bool>   bStop{ false };
 	std::atomic<bool>   bFinished{ false };   // set when Run() has simulated the full duration
 	FCriticalSection    PublishLock;
 	TArray<float>       Snapshot;
 	TArray<float>       PublishedProbe;            // Step 8b -- published copy (under PublishLock)
+	TArray<FVector3f>   PublishedImpulse;          // Phase 2D -- published impulse integral (under lock)
 };
 
 // ---------------------------------------------------------------------------
@@ -235,7 +265,7 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	}
 
 	Worker = new FAcousticFDTDWorker(&Solver, SourceCell, EffectiveCharge_kgTNT,
-		EBlastGeometry::FreeAir, BlastDuration_s, ProbeCell);
+		EBlastGeometry::FreeAir, BlastDuration_s, ProbeCell, /*bAccumulateImpulse*/ bDriveForces);
 	WorkerThread = FRunnableThread::Create(Worker, TEXT("RXAcousticFDTD"));
 }
 
@@ -283,11 +313,12 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 		DrawVoxelizationDebug();
 	}
 
-	// Fetch the latest published field once, then use it for forces / damage / probe / the debug slice.
-	if (Worker && (bDriveForces || bApplyFieldDamage || bRecordProbe || bDrawPressureField)
+	// Fetch the latest published field once, then use it for damage / probe / the debug slice. Forces
+	// are NOT applied per-tick anymore: the wave's impulse is integrated at FDTD resolution on the
+	// worker and applied once at blast end (ApplyFieldImpulses), so the throw is frame-rate-independent.
+	if (Worker && (bApplyFieldDamage || bRecordProbe || bDrawPressureField)
 		&& Worker->FetchSnapshot(FieldSnapshot))
 	{
-		if (bDriveForces)       { ApplyFieldForces(); }
 		if (bApplyFieldDamage)  { AccumulatePeakOverpressure(); }
 		if (bRecordProbe)       { RecordProbeSample(); }
 		if (bDrawPressureField)
@@ -311,17 +342,26 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 	// probe history + peak overpressure (otherwise the report grabs a truncated early-time history).
 	if (Worker && !bBlastEndHandled && Worker->IsFinished())
 	{
+		if (bDriveForces)      { ApplyFieldImpulses(); }
 		if (bApplyFieldDamage) { ApplyFieldDamage(); }
 		if (bRecordProbe)      { ReportProbe(); }
 		bBlastEndHandled = true;
 	}
 }
 
-void UExplosionAcousticSolverComponent::ApplyFieldForces()
+void UExplosionAcousticSolverComponent::ApplyFieldImpulses()
 {
 	UWorld* World = GetWorld();
 	const FExplosionVoxelGrid& G = Solver.Grid;
-	if (!World || FieldSnapshot.Num() != G.NumCells())
+	if (!World || !Worker)
+	{
+		return;
+	}
+
+	// Fetch the worker's completed per-cell momentum-flux impulse J(c) = integral (p*v)/c dt (FDTD
+	// resolution -> frame-rate-independent). One AddImpulse per in-grid rigid body at its cell.
+	TArray<FVector3f> Impulse;
+	if (!Worker->FetchImpulseField(Impulse) || Impulse.Num() != G.NumCells())
 	{
 		return;
 	}
@@ -330,13 +370,14 @@ void UExplosionAcousticSolverComponent::ApplyFieldForces()
 	FCollisionObjectQueryParams ObjParams;
 	ObjParams.AddObjectTypesToQuery(ECC_PhysicsBody);
 	ObjParams.AddObjectTypesToQuery(ECC_WorldDynamic);
-	const FCollisionQueryParams QParams(FName(TEXT("RXAcousticForces")), /*bTraceComplex*/ false);
+	const FCollisionQueryParams QParams(FName(TEXT("RXAcousticImpulse")), /*bTraceComplex*/ false);
 
 	TArray<FOverlapResult> Overlaps;
 	World->OverlapMultiByObjectType(Overlaps, Bounds.GetCenter(), FQuat::Identity, ObjParams,
 		FCollisionShape::MakeBox(Bounds.GetExtent()), QParams);
 
 	TSet<UPrimitiveComponent*> Done;
+	int32 Hit = 0;
 	for (const FOverlapResult& R : Overlaps)
 	{
 		UPrimitiveComponent* Prim = R.GetComponent();
@@ -350,13 +391,20 @@ void UExplosionAcousticSolverComponent::ApplyFieldForces()
 		}
 		Done.Add(Prim);
 
-		const FVector F = UE::RealisticExplosions::Voxel::SampleFieldForce(
-			G, FieldSnapshot, Prim->GetComponentLocation(), AcousticForceGain);
-		if (!F.IsNearlyZero())
+		int32 i, j, k;
+		if (!G.WorldToCell(Prim->GetComponentLocation(), i, j, k))
 		{
-			Prim->AddForce(F);
+			continue;   // body not inside the grid this frame
+		}
+		// J = integral(p*v)/c dt * gain (gain = lumped effective area; units (Pa.s)*m^2 -> N.s impulse).
+		const FVector J = FVector(Impulse[G.Index(i, j, k)]) * AcousticForceGain;
+		if (!J.IsNearlyZero())
+		{
+			Prim->AddImpulse(J, NAME_None, /*bVelChange*/ false);
+			++Hit;
 		}
 	}
+	UE_LOG(LogTemp, Display, TEXT("RX Acoustic: integrated field impulse -> %d body(ies)."), Hit);
 }
 
 bool UExplosionAcousticSolverComponent::IsActiveAndContains(const FVector& WorldPos) const

@@ -62,7 +62,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bDriveForces = true;
 
-	/** Step 7 -- gain converting -grad p (Pa/m) into a force (lumped effective volume; tune in PIE). */
+	/** Phase 2D -- gain scaling the integrated momentum-flux impulse (p*v/c, Pa.s) into a body impulse
+	 *  (lumped effective area; tune in PIE). Larger = stronger geometry-aware throw. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "0.0"))
 	double AcousticForceGain = 0.01;
 
@@ -133,7 +134,7 @@ private:
 	TArray<float> PeakField;
 
 	void StopSolverWorker();
-	void ApplyFieldForces();
+	void ApplyFieldImpulses();   // Phase 2D -- one-shot integrated field impulse at blast end
 	void AccumulatePeakOverpressure();
 	void ApplyFieldDamage();
 	void RecordProbeSample();

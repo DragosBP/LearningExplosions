@@ -18,6 +18,11 @@
  */
 namespace UE::RealisticExplosions::Voxel
 {
+	/** grad p (Pa/m) at cell (i,j,k) via central differences (one-sided -> 0 at the grid boundary);
+	 *  zero if out of bounds / mismatched. Backs SampleFieldForce. */
+	FVector CellPressureGradient(const FExplosionVoxelGrid& Grid, const TArray<float>& Pressure,
+		int32 i, int32 j, int32 k);
+
 	/** F = -grad p * ForceGain at WorldPos (central differences); zero outside the grid. */
 	FVector SampleFieldForce(const FExplosionVoxelGrid& Grid, const TArray<float>& Pressure,
 		const FVector& WorldPos, double ForceGain);

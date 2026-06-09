@@ -12,11 +12,10 @@ float SamplePressureAt(const FExplosionVoxelGrid& Grid, const TArray<float>& Pre
 	return Pressure[Grid.Index(i, j, k)];
 }
 
-FVector SampleFieldForce(const FExplosionVoxelGrid& Grid, const TArray<float>& Pressure,
-	const FVector& WorldPos, double ForceGain)
+FVector CellPressureGradient(const FExplosionVoxelGrid& Grid, const TArray<float>& Pressure,
+	int32 i, int32 j, int32 k)
 {
-	int32 i, j, k;
-	if (Pressure.Num() != Grid.NumCells() || !Grid.WorldToCell(WorldPos, i, j, k))
+	if (Pressure.Num() != Grid.NumCells() || !Grid.InBounds(i, j, k))
 	{
 		return FVector::ZeroVector;
 	}
@@ -33,9 +32,20 @@ FVector SampleFieldForce(const FExplosionVoxelGrid& Grid, const TArray<float>& P
 	const double Gx = (P(i + 1, j, k) - P(i - 1, j, k)) / (2.0 * dxm);
 	const double Gy = (P(i, j + 1, k) - P(i, j - 1, k)) / (2.0 * dxm);
 	const double Gz = (P(i, j, k + 1) - P(i, j, k - 1)) / (2.0 * dxm);
+	return FVector(Gx, Gy, Gz);
+}
+
+FVector SampleFieldForce(const FExplosionVoxelGrid& Grid, const TArray<float>& Pressure,
+	const FVector& WorldPos, double ForceGain)
+{
+	int32 i, j, k;
+	if (Pressure.Num() != Grid.NumCells() || !Grid.WorldToCell(WorldPos, i, j, k))
+	{
+		return FVector::ZeroVector;
+	}
 
 	// F = -grad p * gain (net pressure force on a small body).
-	return FVector(-Gx, -Gy, -Gz) * ForceGain;
+	return -CellPressureGradient(Grid, Pressure, i, j, k) * ForceGain;
 }
 
 void AnalyzeReverberation(const TArray<float>& Pressure, float& OutDirectPeak, int32& OutDirectIdx,

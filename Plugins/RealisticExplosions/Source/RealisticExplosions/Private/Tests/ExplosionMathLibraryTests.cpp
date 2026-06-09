@@ -1801,6 +1801,39 @@ bool FRX_FDTD_ProbeRecordsFineHistory::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_FieldImpulseOutward,
+	"RealisticExplosions.Voxel.FDTD_FieldImpulseOutward", RX_TEST_FLAGS)
+bool FRX_FDTD_FieldImpulseOutward::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 1.0;
+
+	// Phase 2D -- AdvanceBlast accumulates the per-cell momentum-flux impulse J(c) = sum (p*v)/c dt at
+	// FDTD resolution (acoustic intensity along propagation; non-cancelling, unlike integral(-grad p)dt
+	// which returns to ~0 once a linear pulse passes). In a free-field (open) box that net impulse must
+	// point OUTWARD (away from the source) and FALL OFF with distance -- the basis of the
+	// frame-rate-independent in-grid throw (applied once via AddImpulse at blast end, not per-frame).
+	FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 48, 48, 1);   // dx = 10 cm
+	FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+	S.SetAbsorbingBoundaries(true);   // open domain -- no wall reflections to pull the impulse back in
+	const FIntVector Src(24, 24, 0);
+
+	TArray<FVector3f> Impulse;
+	Impulse.Init(FVector3f::ZeroVector, G.NumCells());
+	const int32 Steps = 300;
+	AdvanceBlast(S, Src, W, EBlastGeometry::FreeAir, Steps * S.dt_s,
+		FIntVector(-1, -1, -1), /*OutProbe*/ nullptr, &Impulse);
+
+	const FVector3f Near = Impulse[G.Index(30, 24, 0)];   // +X side of the source, near
+	const FVector3f Far  = Impulse[G.Index(40, 24, 0)];   // +X side of the source, far
+
+	TestTrue(*FString::Printf(TEXT("near-cell impulse points OUTWARD (+X): Jx=%.4g"), Near.X),
+		Near.X > 0.0f);
+	TestTrue(*FString::Printf(TEXT("impulse falls off with distance (|near|=%.4g > |far|=%.4g)"),
+		Near.Size(), Far.Size()), Near.Size() > Far.Size());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Field_PressureToDebugColor,
 	"RealisticExplosions.Voxel.Field_PressureToDebugColor", RX_TEST_FLAGS)
 bool FRX_Field_PressureToDebugColor::RunTest(const FString&)
