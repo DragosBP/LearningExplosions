@@ -43,9 +43,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bRunOnBeginPlay = true;
 
-	/** Draw a horizontal slice of the live pressure field (debug), coloured by |p|. */
+	/** Draw a horizontal slice of the live pressure field (debug), coloured by SIGNED pressure
+	 *  (red = compression, blue = suction, dim = undisturbed). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bDrawPressureField = false;
+
+	/** Draw the per-cell PEAK |p| (max ever seen this run) instead of the instantaneous slice -- a
+	 *  persistent "reach map" showing how far the wave got, bounded by the walls. Needs Draw
+	 *  Pressure Field on. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bDrawPressurePeakHold = false;
 
 	/** How long (s) the FDTD worker evolves the field. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "0.0"))
@@ -121,6 +128,9 @@ private:
 	// Step 8b -- probe reverberation readout. The fine (per-solver-step) history lives on the worker;
 	// ReportProbe fetches it. ProbeHistory is kept only as a reset-tracked scratch buffer.
 	TArray<float> ProbeHistory;
+
+	// Debug -- per-cell max |p| this run, for the peak-hold reach map (bDrawPressurePeakHold).
+	TArray<float> PeakField;
 
 	void StopSolverWorker();
 	void ApplyFieldForces();

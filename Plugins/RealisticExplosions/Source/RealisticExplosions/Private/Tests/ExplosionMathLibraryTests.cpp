@@ -1801,4 +1801,31 @@ bool FRX_FDTD_ProbeRecordsFineHistory::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Field_PressureToDebugColor,
+	"RealisticExplosions.Voxel.Field_PressureToDebugColor", RX_TEST_FLAGS)
+bool FRX_Field_PressureToDebugColor::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+	const float Ref = 1000.0f;
+
+	// Signed (instantaneous): + (compression) -> red dominant; - (suction) -> blue dominant; 0 -> dim.
+	const FColor Pos  = PressureToDebugColor(+Ref, Ref, /*bSigned*/ true);
+	const FColor Neg  = PressureToDebugColor(-Ref, Ref, /*bSigned*/ true);
+	const FColor Zero = PressureToDebugColor(0.0f, Ref, /*bSigned*/ true);
+	TestTrue(TEXT("signed +p: red > blue"), Pos.R > Pos.B);
+	TestTrue(TEXT("signed -p: blue > red"), Neg.B > Neg.R);
+	TestTrue(TEXT("signed 0: both dim"), Zero.R < 60 && Zero.B < 60);
+	TestTrue(TEXT("signed: red rises with +p"),
+		PressureToDebugColor(Ref, Ref, true).R > PressureToDebugColor(0.3f * Ref, Ref, true).R);
+
+	// Unsigned (peak-hold magnitude): 0 -> blue dominant; Ref -> red dominant; red monotone in |p|.
+	const FColor U0 = PressureToDebugColor(0.0f, Ref, /*bSigned*/ false);
+	const FColor UH = PressureToDebugColor(Ref,  Ref, /*bSigned*/ false);
+	TestTrue(TEXT("unsigned 0: blue > red"), U0.B > U0.R);
+	TestTrue(TEXT("unsigned high: red > blue"), UH.R > UH.B);
+	TestTrue(TEXT("unsigned: red monotone in magnitude"),
+		PressureToDebugColor(Ref, Ref, false).R > PressureToDebugColor(0.3f * Ref, Ref, false).R);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

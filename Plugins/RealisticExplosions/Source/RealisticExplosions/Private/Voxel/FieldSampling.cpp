@@ -89,4 +89,19 @@ void AnalyzeReverberation(const TArray<float>& Pressure, float& OutDirectPeak, i
 		}
 	}
 }
+
+FColor PressureToDebugColor(float Pressure, float RefMaxAbs, bool bSigned)
+{
+	const float Ref = FMath::Max(RefMaxAbs, KINDA_SMALL_NUMBER);
+	if (bSigned)
+	{
+		// Diverging: + (compression) -> red, - (suction) -> blue, ~0 -> dim. The 0.03 baseline keeps
+		// undisturbed cells faintly visible (so the slice extent shows) rather than pure black.
+		const float t = FMath::Clamp(Pressure / Ref, -1.0f, 1.0f);
+		return FLinearColor(FMath::Max(t, 0.0f) + 0.03f, 0.03f, FMath::Max(-t, 0.0f) + 0.03f).ToFColor(true);
+	}
+	// Peak-hold (Pressure is a magnitude): low -> blue, high -> red.
+	const float u = FMath::Clamp(Pressure / Ref, 0.0f, 1.0f);
+	return FLinearColor(u, 0.0f, 1.0f - u).ToFColor(true);
+}
 }

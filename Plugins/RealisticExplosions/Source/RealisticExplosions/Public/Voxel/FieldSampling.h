@@ -34,4 +34,12 @@ namespace UE::RealisticExplosions::Voxel
 	 */
 	void AnalyzeReverberation(const TArray<float>& Pressure, float& OutDirectPeak, int32& OutDirectIdx,
 		float& OutSecondaryPeak, int32& OutSecondaryIdx);
+
+	/**
+	 * Map a cell pressure to a debug colour, normalized to RefMaxAbs (the slice's max |p|).
+	 * bSigned (instantaneous field): a DIVERGING map -- positive (compression) -> red, negative
+	 * (rarefaction/suction) -> blue, ~zero -> dim. !bSigned (peak-hold): Pressure is a magnitude,
+	 * low -> blue, high -> red. Pure. Used by DrawPressureSliceDebug.
+	 */
+	FColor PressureToDebugColor(float Pressure, float RefMaxAbs, bool bSigned);
 }

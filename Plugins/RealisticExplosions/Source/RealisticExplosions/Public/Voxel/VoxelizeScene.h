@@ -6,6 +6,8 @@
 #include "Voxel/ExplosionVoxelGrid.h"
 
 class UWorld;
+class AActor;
+struct FCollisionQueryParams;
 
 /**
  * Phase 3 (Step 5) -- voxelize scene geometry into an FDTD solid mask.
@@ -25,11 +27,14 @@ namespace UE::RealisticExplosions::Voxel
 	void RasterizeSolidMask(const FExplosionVoxelGrid& Grid, TArray<uint8>& OutSolid,
 		TFunctionRef<bool(const FVector& WorldCenter)> IsSolidAtWorld);
 
-	/** True if a box of HalfExtent_cm at P has a blocking overlap on Channel. World-dependent. */
+	/** True if a box of HalfExtent_cm at P has a blocking overlap on Channel. World-dependent.
+	 *  QueryParams lets the caller ignore actors (e.g. the probe marker + epicenter) so they are not
+	 *  voxelized as solid. */
 	bool IsWorldPointSolid(const UWorld* World, const FVector& P, ECollisionChannel Channel,
-		float HalfExtent_cm);
+		float HalfExtent_cm, const FCollisionQueryParams& QueryParams);
 
-	/** Voxelize scene collision into OutSolid via per-cell IsWorldPointSolid. World-dependent. */
+	/** Voxelize scene collision into OutSolid via per-cell IsWorldPointSolid. World-dependent.
+	 *  IgnoreActors are excluded from the solid mask (markers/the epicenter must not become walls). */
 	void VoxelizeSceneIntoMask(const UWorld* World, const FExplosionVoxelGrid& Grid,
-		TArray<uint8>& OutSolid, ECollisionChannel Channel = ECC_WorldStatic);
+		TArray<uint8>& OutSolid, ECollisionChannel Channel, const TArray<AActor*>& IgnoreActors);
 }

@@ -1,9 +1,12 @@
 # RealisticExplosions -- Technical Design Document
 
-ASCII-only. Last updated 2026-06-08 (Phase 3, through Step 7b -- voxel acoustic hybrid solver:
-grid, FDTD core, boundaries, hybrid source coupling, scene voxelization, real-time async run, and
-geometry-aware forces + damage). Source links are given inline in each part that uses them; the full
-citation list with links is section 11.
+ASCII-only. Last updated 2026-06-08 (Phase 3, through Step 8b -- voxel acoustic hybrid solver:
+grid, FDTD core, boundaries, hybrid source coupling, scene voxelization, real-time async run,
+geometry-aware forces + damage, the confined/bunker showcase with emergent secondary shock +
+doorway diffraction, and the worker-side fine-resolution reverberation probe. Also includes the
+Phase-2D Path-B fix: rigid-body throw converted from a frame-rate-dependent per-tick force to two
+frame-rate-independent arrival impulses). Source links are given inline in each part that uses them;
+the full citation list with links is section 11.
 
 PRIMARY GOAL: a real-time explosion system/simulation for Unreal Engine 5.7 that is as
 PHYSICALLY REALISTIC as practical -- every visible behaviour (blast wave, fragment throw,
@@ -20,7 +23,7 @@ in isolation and reused independently of any scene:
   LAYER 1 -- Analytical math (stateless, pure, thread-safe)
      UExplosionMathLibrary : UBlueprintFunctionLibrary
      ~19 static double-precision functions implementing the blast equations. No globals, no
-     allocation, no engine side effects. Validated (with the Phase-3 voxel layer) by 61 headless
+     allocation, no engine side effects. Validated (with the Phase-3 voxel layer) by 65 headless
      automation tests.
 
   LAYER 1.5 -- Voxel acoustic FDTD core (Phase 3; pure C++, no UObject, thread-safe)
@@ -59,7 +62,9 @@ Data flow for a single detonation:
           - Path A   : dispatch Friedlander Field_LinearForce (Chaos field)
           - Path A2  : per-GC, when SimTime >= ArrivalTime(R), CrumbleActiveClusters()
                        + AddRadialImpulse() to launch the freed chunks
-          - Path B   : overlap query -> AddForce(signed Friedlander pressure) on plain rigid bodies
+          - Path B   : overlap query -> at each body's wave arrival, ONE outward AddImpulse(i+(Z)),
+                       then a smaller inward (suction) AddImpulse at arrival+T+ on plain rigid bodies
+                       (two frame-rate-independent impulses; in-grid bodies defer to the voxel field)
           - debug draws (shock sphere, ground circle, per-chunk force lines) if enabled
           - at SimTime_s >= MaxBlastDuration_s: deactivate held Niagara, stop ticking
 
@@ -68,7 +73,9 @@ Functionalities IMPLEMENTED so far:
     shock-front propagation (decelerating Rankine-Hugoniot front).
   - Geometry Collection break timed by analytical wave arrival (CrumbleActiveClusters at Ta).
   - Fragment throw via radial blast impulse scaled by the analytical positive impulse.
-  - Direct radial force on plain rigid bodies (spatio-temporal Friedlander load).
+  - Direct rigid-body throw (Path B): TWO frame-rate-independent arrival impulses -- an outward i+(Z)
+    impulse at the wave's arrival, then a smaller inward "implosion" (suction) impulse at arrival+T+
+    (Phase-2D fix; replaced the earlier frame-rate-dependent per-tick Friedlander force).
   - Visual effects driven by live physics: shockwave shell (integrated front radius),
     Brode fireball (charge-scaled), physics-driven ground dust ring (tracks the front),
     debris bursts on chunk break, material refraction via MPC.
@@ -80,10 +87,15 @@ Functionalities IMPLEMENTED so far:
     and propagates the analytical wave through it on a worker thread, yielding GEOMETRY-AWARE forces
     (shielded behind walls, amplified in corners) and damage (shielded actors take less). Detonation-
     synced; double-buffered; debug-drawable (voxelization surface + live pressure slice).
+  - EMERGENT CONFINED-BLAST EFFECTS (Phase 3 Step 8): in a sealed/voxelized room the field produces
+    a SECONDARY pressure peak from wall reflection (reverberation) and CHANNELLING/diffraction through
+    a doorway -- effects the free-field model cannot. Measured at a probe (a placeable Probe Actor
+    marker) recorded at the FDTD timestep on the worker thread (Step 8b) and reported as direct +
+    secondary peak with the reverberation delay.
 
 Functionalities PLANNED:
-  - Phase 3 remaining: confined/bunker showcase + emergent secondary shock (Step 8); 3D scale-up +
-    perf + ground reflection (Step 9); VFX visualization of the field (Step 10).
+  - Phase 3 remaining: 3D scale-up + perf tune + ground reflection (Step 9); VFX visualization of the
+    field / channelled effects (Step 10).
   - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; scorch decals; etc.
   - UMG parameter inspector, runtime subsystem, editor module, directional charge shapes (Phase 4).
   - Fragmentation, GPU voxel, modular destructible building, audio/camera/networking (Phase 5).
@@ -109,8 +121,10 @@ Plugin root: Plugins/RealisticExplosions/
       Voxel/ExplosionVoxelGrid.h          -- Phase 3 Step 1: FExplosionVoxelGrid (grid + indexing)
       Voxel/AcousticFDTDSolver.h          -- Phase 3 Steps 2-4: FAcousticFDTDSolver (staggered FDTD)
       Voxel/VoxelizeScene.h               -- Phase 3 Step 5: scene -> solid mask
-      Voxel/BlastFDTDDriver.h             -- Phase 3 Step 6: AdvanceBlast (sync evolution driver)
-      Voxel/FieldSampling.h               -- Phase 3 Step 7: SampleFieldForce / SamplePressureAt
+      Voxel/BlastFDTDDriver.h             -- Phase 3 Step 6: AdvanceBlast (sync evolution driver;
+                                             Step 8b adds optional per-step probe recording)
+      Voxel/FieldSampling.h               -- Phase 3 Step 7: SampleFieldForce / SamplePressureAt;
+                                             Step 8: AnalyzeReverberation (direct + secondary peak)
     Private/
       ExplosionMathLibrary.cpp            -- all formula implementations
       ExplosionProfile.cpp                -- GetEffectiveTNTMass_kg
@@ -121,7 +135,7 @@ Plugin root: Plugins/RealisticExplosions/
       RealisticExplosions.cpp             -- IMPLEMENT_MODULE
       Field/BlastFieldNode_Friedlander.cpp-- native FFieldNode<FVector> (physics thread)
       Voxel/{ExplosionVoxelGrid,AcousticFDTDSolver,VoxelizeScene,BlastFDTDDriver,FieldSampling}.cpp
-      Tests/ExplosionMathLibraryTests.cpp -- 61 automation tests
+      Tests/ExplosionMathLibraryTests.cpp -- 65 automation tests
   Content/
     Profiles/DA_TNT_1kg                   -- the calibrated 1 kg TNT profile
     Meshes/GC_TestPillar                  -- fractured pillar Geometry Collection
@@ -287,9 +301,30 @@ Key scaling variable used by almost every formula:
   Per distance:  Z = R/W^(1/3) -> Pso(Z), T+(Z,W), b(Z), Ta(R,Pso)
   Shock front:   R(t+dt) = R(t) + Us(Pso(Z(R))) * dt           (decelerating front)
   Wave at body:  tau = SimTime - Ta;  P_signed = Friedlander(positive) then Cubic/Teich(negative)
-  Rigid body:    Force = P_signed * VelocityGain along outward radial direction (Path B)
+  Rigid body:    at Ta -> outward AddImpulse(i+(Z)*VelocityGain); at Ta+T+ -> inward AddImpulse
+                 (0.4*i+(Z)*VelocityGain, the "implosion") -- two one-shot, frame-rate-independent
+                 kicks (Path B; see 3.2b)
   GC fragment:   at SimTime >= Ta -> Crumble + radial impulse, Strength = i+(Z) * VelocityGain
   Fireball/dust: Rf(W) sizes the fireball; Intensity = clamp(Pso_front / P0, 0..1) drives VFX
+
+--------------------------------------------------------------------------------
+3.2b Path B rigid-body throw: impulse-momentum, not per-tick force (Phase-2D fix)
+--------------------------------------------------------------------------------
+A blast positive phase lasts ~milliseconds -- far shorter than a game frame. Applying it as a
+per-tick AddForce(P_signed) integrates a sharp transient as force x physics-dt, which UNDER-samples
+the tall, brief positive spike and OVER-samples the long, shallow negative trough -> the result was
+frame-rate-dependent and the suction dominated (objects sucked IN). Fixed by switching to the
+impulse-momentum model the GC chunks already use (Step 11): each body gets TWO one-shot impulses --
+  (1) OUTWARD at the wave's arrival Ta:        J+ = i+(Z) * VelocityGain          (AddImpulse, bVelChange=false -> dv = J/m)
+  (2) INWARD ("implosion") at Ta + T+:         J- = SuctionFraction * J+,  SuctionFraction = 0.4
+Because J- < J+ the net throw is OUTWARD with a smaller pull-back. Both are analytical impulses, so
+the throw is frame-rate-independent (identical at normal speed and slomo). NOTE on the suction
+magnitude: the raw Rigby NegativeImpulse i-(Z) is reflected-hemispherical basis and at Z~1 is ~8x the
+incident i+ (it would re-create the suck-in artefact), so we use a fixed fraction of the incident i+
+(empirical near-to-mid-field i-/i+ ~ 0.2-0.5; Rigby 2014) -- a consistent-basis approximation pending
+a Z-dependent incident-basis i-. Bodies INSIDE the voxel grid are skipped here and driven by the
+geometry-aware acoustic field instead. Used: ComputeRadialImpulseStrength (i+) +
+ComputeRadialSuctionImpulseStrength (0.4*i+); DispatchDirectImpulseToOverlaps (per-body 2-stage gate).
 
 --------------------------------------------------------------------------------
 3.3 Voxel acoustic hybrid (Phase 3) -- equations, schemes, and sources
@@ -367,6 +402,29 @@ curves cannot. Files: Voxel/AcousticFDTDSolver, VoxelizeScene, BlastFDTDDriver, 
      on GPU; Raghuvanshi et al. (2010) ACM TOG (https://dl.acm.org/doi/10.1145/1778765.1778805) /
      Triton -- wave-based game audio (the precompute alternative). Used: FAcousticFDTDWorker (FRunnable).
 
+(S9) EMERGENT SECONDARY SHOCK (reverberation) + DOORWAY DIFFRACTION (Step 8). In a sealed rigid room
+     the incident pulse is followed by wall-reflected pulses; the FDTD reproduces this as the discrete
+     sum of reflections -> a SECONDARY pressure peak at a probe (= reverberation). A barrier with an
+     opening passes a diffracted/channelled wave into the geometric shadow. Detection: AnalyzeReverbera-
+     tion(pressure-series) returns the DIRECT peak (first |p| max) and the SECONDARY peak (largest |p|
+     after the field dips back) -> their ratio + time gap is the reverberation. Validated headless: a
+     rigid box yields a strong, clearly-separated secondary peak (a wall echo); a solid wall passes the
+     blast to its far side ONLY through a doorway gap. Sources: confined/internal blast multiple-reflec-
+     tion + barrier diffraction, Isaac/Rigby et al. (2022) "Blast wave interaction with structures"
+     (https://journals.sagepub.com/doi/pdf/10.1177/20414196221118595); reverberation = summed reflections
+     (room-acoustic FDTD), Botteldooren (1995) JASA 98:3302, Savioja (2010) DAFx-10. Used:
+     FieldSampling::AnalyzeReverberation; tests FDTD_SecondaryShockEmerges / FDTD_DoorwayDiffraction.
+
+(S10) FINE-RESOLUTION RUNTIME PROBE (Step 8b). The runtime probe samples the field at a placeable
+     "Probe Actor" marker. Sampling once per GAME frame (~16-30 ms) is far too coarse to resolve the
+     direct vs secondary peak (tens of ms apart), so recording is done on the WORKER THREAD at the FDTD
+     timestep (~0.1 ms): AdvanceBlast appends the probe cell's pressure after every Step(); the worker
+     publishes that fine history under the same lock as the pressure snapshot; the component fetches it
+     at blast end, runs AnalyzeReverberation, and logs direct + secondary peak with the reverberation
+     delay (timed from dt * sample-index). Used: AdvanceBlast(..., ProbeCell, OutProbe),
+     FAcousticFDTDWorker::FetchProbeHistory, AcousticSolverComponent::ReportProbe; test
+     FDTD_ProbeRecordsFineHistory.
+
 
 # 4. ARCHITECTURAL DECISIONS (and why)
 
@@ -382,7 +440,7 @@ AD-2  HYBRID ANALYTICAL + VOXEL design (voxel is Phase 3).
 
 AD-3  STATELESS PURE MATH LIBRARY separated from the stateful solver.
       UExplosionMathLibrary is BlueprintThreadSafe, side-effect-free, double precision. This lets
-      the physics be unit-tested deterministically (61 tests) AND called from the physics thread
+      the physics be unit-tested deterministically (65 tests) AND called from the physics thread
       (the native field node) without marshalling. The solver holds all mutable state.
 
 AD-4  CHAOS BREAK VIA CrumbleActiveClusters TIMED BY ARRIVAL TIME -- NOT a strain field.
@@ -397,9 +455,10 @@ AD-5  THREE FORCE/BREAK PATHS, separated by target type.
               particles via a per-sample Pso(R,t) vector field.
       Path A2 (Crumble + AddRadialImpulse)    -- the LIVE Geometry-Collection path: break at Ta,
               then a radial blast impulse launches the freed chunks (engine-native, reliable).
-      Path B  (overlap + AddForce)            -- plain rigid bodies (UStaticMeshComponent with
-              Simulate Physics): per-tick signed Friedlander force. GCs are skipped here so they
-              are not double-driven.
+      Path B  (overlap + AddImpulse)          -- plain rigid bodies (UStaticMeshComponent with
+              Simulate Physics): TWO one-shot arrival impulses (outward i+ at Ta, inward suction at
+              Ta+T+) -- frame-rate-independent (Phase-2D fix, AD-20). GCs are skipped here (Path A2
+              owns them) and so are bodies inside the voxel grid (the acoustic field owns them).
 
 AD-6  FRAGMENT THROW VIA RADIAL IMPULSE, scaled by the analytical positive impulse.
       UGeometryCollectionComponent::AddRadialImpulse(Origin, _, Strength, RIF_Constant, /*velChange*/false)
@@ -439,7 +498,7 @@ AD-11 DEBUG-FIRST, NIAGARA-INDEPENDENT verification.
       and reverted -- ~80 persistent text components per Geometry Collection crashed the editor.)
 
 AD-12 HEADLESS AUTOMATION TESTS AS THE PRIMARY REGRESSION GATE.
-      Every step adds at least one test; the suite must stay green (61 today). Tests are
+      Every step adds at least one test; the suite must stay green (65 today). Tests are
       world-free where possible and call the exact production helpers (e.g.
       ComputePathBWaveformPressure, ComputeRadialImpulseStrength, SampleFieldForce, AdvanceBlast) so a
       regression to flat/constant behaviour fails. This was essential when GPU driver crashes blocked
@@ -489,6 +548,29 @@ AD-19 ACOUSTIC COMPONENT AUTO-ATTACHED IN C++ (driver-crash workaround).
       via the normal Details panel (which does not crash). The charge it uses comes from the Profile
       (single source of truth) -- the earlier duplicate ChargeMass field was removed.
 
+AD-20 PATH-B THROW AS TWO ARRIVAL IMPULSES, not a per-tick force (Phase-2D fix).
+      A blast's positive phase is sub-frame; AddForce(P_signed) per tick integrates it as force x dt,
+      under-sampling the brief positive spike and over-sampling the long negative trough -> frame-rate-
+      dependent net-inward "suck-in". Replaced by the impulse-momentum model (AD-6): one OUTWARD
+      impulse i+(Z)*VelocityGain at arrival, one INWARD impulse 0.4*i+ at arrival+T+ (the suction /
+      "implosion", kept < i+ so the net is outward). Frame-rate-independent; unifies rigid bodies with
+      the chunk launch. The suction uses a fraction of the incident i+ rather than the raw reflected-
+      basis NegativeImpulse (which is ~8x i+ at Z~1 and would re-create the artefact); see 3.2b.
+
+AD-21 RUNTIME PROBE VIA A PLACEABLE MARKER, RECORDED ON THE WORKER AT FDTD RESOLUTION.
+      The reverberation probe samples a user-placed Probe Actor (an actor reference, not a numeric
+      offset -- intuitive + always has a valid transform). Game-frame sampling (~16-30 ms) is too
+      coarse to resolve direct vs secondary peak, so the worker records the probe cell every solver
+      step (~0.1 ms) and publishes the fine history under the snapshot lock; the component reports the
+      direct + secondary peak + reverberation delay at blast end (S10). The probe cell is resolved once
+      at detonation; a marker outside the grid warns and records nothing.
+
+AD-22 SECONDARY-SHOCK DETECTION VIA REVERBERATION ANALYSIS (not a hard-coded echo).
+      Rather than inject a synthetic secondary shock, the confined effect EMERGES from the FDTD
+      reflecting off voxelized walls; AnalyzeReverberation reads it back from a pressure time-series
+      (direct peak + largest post-dip peak). This keeps the secondary shock physically sourced and is
+      validated by the confined-vs-doorway headless tests (S9).
+
 
 # 5. UNREAL ENGINE TOOLS / FUNCTIONALITIES USED (and where)
 
@@ -532,7 +614,8 @@ GAMEPLAY / ENGINE PRIMITIVES (modules Engine, PhysicsCore)
     voxel field-force / field-damage body+actor discovery inside the grid (Steps 7/7b).
   - UWorld::OverlapBlockingTestByChannel + FCollisionShape::MakeBox -- per-cell scene voxelization
     against WorldStatic (Step 5, VoxelizeScene::IsWorldPointSolid).
-  - UPrimitiveComponent::AddForce / IsSimulatingPhysics -- Path B AND voxel field-force rigid-body push.
+  - UPrimitiveComponent::AddImpulse / IsSimulatingPhysics -- Path B rigid-body throw (two arrival
+    impulses, AD-20). UPrimitiveComponent::AddForce -- the voxel field-force rigid-body push (-grad p).
   - UGameplayStatics::ApplyRadialDamageWithFalloff (thermal, Step 8) + ApplyDamage (overpressure --
     free-field Step 8 and geometry-aware Step 7b) -- HP damage to actors.
   - AActor::FindComponentByClass -- the solver finds its sibling acoustic component to defer in-grid
@@ -549,11 +632,14 @@ THREADING + VOXEL (Phase 3; modules Core/CoreUObject/Engine -- no new deps)
   - FExplosionVoxelGrid / FAcousticFDTDSolver -- plain C++ value types (no UObject) held by the
     component; the worker steps the solver while the game thread reads only the locked snapshot.
   - TFunctionRef -- the rasterizer delegates its inside/outside test (pure -> headless-testable).
+  - PROBE (Step 8/8b): a TObjectPtr<AActor> ProbeActor marker -> Grid.WorldToCell resolves its cell
+    once at detonation; the worker records that cell every FDTD step into a second locked buffer
+    (FetchProbeHistory), and ReportProbe runs AnalyzeReverberation on it at blast end.
 
 BLUEPRINT / EDITOR
   - UBlueprintFunctionLibrary (UExplosionMathLibrary) -- all formulas BlueprintPure + thread-safe.
   - Level Blueprint (L_TestPillar) -- F key calls AExplosionEpicenter.Detonate().
-  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 61 tests.
+  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 65 tests.
 
 BUILD / TOOLCHAIN
   - Terminal Build.sh (editor closed) for any structural change (new UCLASS/UPROPERTY/UFUNCTION/
@@ -611,16 +697,20 @@ PARAMETERS and what each one DOES (and where it enters the physics):
       beyond being passed through.
 
   NegativePhaseModel (EBlastNegativePhaseModel: Cubic / ExtendedFriedlanderTeich)
-    - Chooses the suction-phase reconstruction in the Path B waveform.
+    - Chooses the suction-phase reconstruction in the ComputePathBWaveformPressure helper.
       Cubic (default): Granstrom/Rigby, preserves empirical negative impulse.
       ExtendedFriedlanderTeich: single smooth Teich curve; different suction shape.
-    - Affects the inward "pull-back" portion of the per-tick force on rigid bodies.
+    - NOTE: since the Phase-2D fix the LIVE Path B uses arrival IMPULSES (outward i+ then a 0.4*i+
+      inward suction), not the per-tick waveform -- so this selector currently has no live effect on
+      rigid-body motion. It still drives the tested ComputePathBWaveformPressure helper and is kept
+      for that + future use.
 
   VelocityGain (double, Category "Calibration")
     - THE master force/throw calibration constant. It converts blast pressure/impulse (Pa or Pa.s)
       into the engine force/impulse magnitude, absorbing the unmodeled "exposed area / coupling /
       chunk mass" lumped factor.
-    - Path B rigid bodies: Force = FriedlanderPressure_signed * VelocityGain (per tick).
+    - Path B rigid bodies: outward arrival impulse i+(Z)*VelocityGain, then inward suction impulse
+      0.4*i+(Z)*VelocityGain (two one-shot kicks; AD-20).
       GC fragments: launch impulse Strength = PositiveImpulse(Z) * VelocityGain.
     - This is the single knob you turn to make pieces fly faster/slower. Its absolute value is
       pinned down against real arena data in Step 11 (Rigby 2014). Profile default 1.0e-4;
@@ -647,14 +737,16 @@ PHASE 3 NOTE: the voxel AcousticSolver also reads from the SAME Profile (single 
 detonation -- the charge (GetEffectiveTNTMass_kg, for its analytical source) and the damage params
 (bApplyExplosionDamage, BaseBlastDamage, BlastDamageType, for the geometry-aware overpressure damage).
 There is no separate charge field on the component (the earlier duplicate was removed). The acoustic
-component's OWN settings (grid extent / cell size, force gain, the enable/draw/run toggles) live on
-the component under "Acoustic Solver" -- full consolidation into one inspector is Phase 4.
+component's OWN settings (grid extent / cell size, force gain, the enable/draw/run toggles, and the
+Step-8 probe: bRecordProbe + a ProbeActor marker reference) live on the component under "Acoustic
+Solver" -- full consolidation into one inspector is Phase 4.
 
 
 # 8. PHASES AND STEPS
 
 Five phases total. Phase 1 = analytical MVP [COMPLETE]; Phase 2 = Niagara + heat + realism, Steps
-1-12 [COMPLETE] (+ Phase 2D backlog); Phase 3 = voxel acoustic hybrid [IN PROGRESS, through Step 7b].
+1-12 [COMPLETE] (+ Phase 2D backlog, incl. the Path-B impulse fix [DONE]); Phase 3 = voxel acoustic
+hybrid [IN PROGRESS, through Step 8b].
 
 --------------------------------------------------------------------------------
 PHASE 1 -- MVP analytical solver + fractured-pillar showcase  [COMPLETE]
@@ -673,7 +765,7 @@ PHASE 1 -- MVP analytical solver + fractured-pillar showcase  [COMPLETE]
       also documented the Karlos R1-Reflected polynomial instability.
 
 --------------------------------------------------------------------------------
-PHASE 2 -- Niagara VFX + heat + realism passes  [IN PROGRESS]
+PHASE 2 -- Niagara VFX + heat + realism passes  [COMPLETE]
 --------------------------------------------------------------------------------
   1.  Enable Niagara dependency (Build.cs + .uplugin).                              [DONE]
   2.  Niagara debris on chunk break (NS_Debris via HandleGCBreakEvent).             [DONE]
@@ -728,10 +820,14 @@ velocities from blast impulse); "Blast Loads -- an overview," ScienceDirect.
 --------------------------------------------------------------------------------
 PHASE 2D -- Deferred / High-Risk / Final-Cleanup Backlog   [BACKLOG]
 --------------------------------------------------------------------------------
-  Items pushed out of the linear sequence, tackled after Step 12: Step 10 (per-cluster smooth sweep,
-  high-risk Chaos item-index work); the Step 5d VFX DebugMode Niagara authoring (C++ done); scorch /
-  blast decals; post-process distortion volume; drag / dynamic-pressure (Cd*q) impulse + per-chunk
-  effective area; arrival-time-staggered damage.
+  PATH-B IMPULSE FIX [DONE 2026-06-08]: rigid-body throw converted from a frame-rate-dependent
+  per-tick Friedlander force to TWO frame-rate-independent arrival impulses (outward i+ at Ta, inward
+  0.4*i+ suction at Ta+T+; AD-20, 3.2b). New helper ComputeRadialSuctionImpulseStrength; test
+  FRX_PathB_RigidBodyImpulseMomentum.
+  STILL PENDING: Step 10 (per-cluster smooth sweep, high-risk Chaos item-index work); the Step 5d VFX
+  DebugMode Niagara authoring (C++ done); scorch / blast decals; post-process distortion volume; drag
+  / dynamic-pressure (Cd*q) impulse + per-chunk effective area; arrival-time-staggered damage; the
+  acoustic-field per-tick force (in-grid bodies) -> same impulse treatment.
 
 --------------------------------------------------------------------------------
 PHASE 3 -- Voxel acoustic hybrid solver + confined/bunker scene   [IN PROGRESS]
@@ -756,13 +852,20 @@ validate 2D first then 3D; forces+damage first (VFX later). Physics + sources de
       defers in-grid bodies. (verify: shielded behind a wall, amplified in a corner)
   7b. Geometry-aware DAMAGE (per-actor peak |p| -> overpressure damage at blast end) +      [DONE]
       detonation-synced acoustic run. (verify: behind-wall actor takes less blast damage)
-  8.  Confined/bunker showcase + emergent SECONDARY SHOCK (reverberation + doorway          [PLANNED]
-      diffraction measured at a probe cell).
+  8.  Confined/bunker showcase + emergent SECONDARY SHOCK (reverberation) + doorway          [DONE]
+      diffraction, measured at a probe. AnalyzeReverberation (direct + secondary peak); runtime
+      probe via a placeable Probe Actor; tests FDTD_SecondaryShockEmerges / FDTD_DoorwayDiffraction.
+      Also fixed the voxelization debug draw to spread its box budget over the whole shell (was
+      exhausting it on the floor, hiding walls/ceiling).
+  8b. Worker-side fine-resolution probe: record the probe cell every FDTD step (~0.1 ms) on the      [DONE]
+      worker (game-frame sampling was too coarse to resolve the echo); AdvanceBlast optional probe
+      params + FetchProbeHistory + ReportProbe; test FDTD_ProbeRecordsFineHistory.
   9.  3D scale-up of the validated core + perf tune + ground reflection.                    [PLANNED]
   10. VFX visualization of the pressure field / channelled effects.                         [PLANNED, later]
 
 Test count progression (Phase 3): 48 (end Phase 2) -> 50 (grid) -> 53 (FDTD core) -> 55 (boundaries)
-  -> 57 (hybrid source) -> 58 (voxelization) -> 59 (async driver) -> 60 (field force) -> 61 (damage frac).
+  -> 57 (hybrid source) -> 58 (voxelization) -> 59 (async driver) -> 60 (field force) -> 61 (damage frac)
+  -> 63 (Step 8: secondary shock + doorway) -> 64 (Step 8b: fine probe) -> 65 (Phase-2D Path-B impulse fix).
 
 --------------------------------------------------------------------------------
 PHASE 4 -- Tooling + interactivity   [PLANNED, names only]
@@ -792,9 +895,18 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
   - FIELD_EXTERNALCLUSTERSTRAIN DEAD END: silently no-ops on UE 5.7 Linux Chaos. Use
     CrumbleActiveClusters timed by ArrivalTime (AD-4).
 
-  - FRAME-RATE UNDER-SAMPLING of the ms-scale waveform: per-tick Path B force on rigid bodies is
-    sampled ~once at 60 fps, so the positive-then-suction motion is subtle at real time (use the
-    console "slomo 0.05" to see it). GC fragments avoid this by using a single radial IMPULSE (AD-6).
+  - FRAME-RATE UNDER-SAMPLING of the ms-scale waveform (Path B FIXED): the old per-tick Path B force
+    integrated the sharp waveform as force x dt, under-sampling the positive spike and over-sampling
+    the suction -> frame-rate-dependent net-inward "suck-in". FIXED -- Path B (and GC fragments) now
+    use one-shot arrival IMPULSES (AD-6, AD-20, 3.2b), identical at any framerate. STILL OPEN: the
+    voxel field force (ApplyFieldForces, -grad p per tick) on IN-grid bodies has the same per-tick
+    sensitivity -> integrate-over-passage to an impulse is parked (Phase 4).
+
+  - PATH-B SUCTION IS A FRACTION OF i+, NOT THE RAW i-: the only empirical negative impulse (Rigby)
+    is reflected-hemispherical basis and ~8x the incident i+ at Z~1, which would suck bodies in hard.
+    The inward "implosion" impulse therefore uses a fixed SuctionImpulseFraction = 0.4 of the incident
+    i+ (empirical near-to-mid-field i-/i+ ~ 0.2-0.5; Rigby 2014) -- a consistent-basis approximation
+    pending a Z-dependent incident-basis i- (3.2b).
 
   - NET-IMPULSE LAUNCH rejected (AD-14): no incident-basis negative impulse available; launch uses
     positive impulse only.
@@ -810,7 +922,17 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
     acoustic component is auto-created in C++ to avoid the dropdown (AD-19).
 
   - SECONDARY SHOCKWAVE deliberately not analytically injected -- it now EMERGES from the Phase 3 voxel
-    solver (wall reverberation), to be measured at a probe cell in Step 8.
+    solver (wall reverberation) and is MEASURED at a probe (Step 8/8b: AnalyzeReverberation reports the
+    direct + secondary peak + reverberation delay; doorway channelling validated headless).
+
+  - MULTIPLE EXPLOSIONS DO NOT TRULY INTERACT (current limitation): each detonation is an independent
+    solver. Where two overlap, their forces/damage simply ADD (linear superposition) and GCs crumble on
+    first arrival; there is NO nonlinear shock-on-shock amplification (Mach stems), the two voxel fields
+    do not interfere (each grid is single-source), and the shared MPC shows only the latest blast's
+    material effect (Niagara is per-component, unaffected). Spatially separated / sequential blasts are
+    fine; near-simultaneous overlapping ones are approximate. A central explosion subsystem + a shared
+    multi-source grid (Phase 4) and a nonlinear solver (Phase 5) would address this. (The Phase-3 file
+    parks "multiple simultaneous sources.")
 
   - PHASE 3 ACOUSTIC-REGIME / STAIRCASE CAVEATS: the voxel solver is LINEAR-ACOUSTIC (speed c, ~1/r),
     so it reproduces geometry-dependent SHAPE / arrival / shielding faithfully but NOT the supersonic
@@ -823,15 +945,22 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
 
 # 10. VERIFICATION
 
-  - Headless math/solver tests (61, must stay green): see section 5 "BUILD / TOOLCHAIN".
+  - Headless math/solver tests (65, must stay green): see section 5 "BUILD / TOOLCHAIN".
     Tests call the exact production helpers (ComputePathBWaveformPressure, ComputeRadialImpulseStrength,
-    SampleFieldForce, AdvanceBlast, the FDTD plane-wave/stability/symmetry checks, ...) and assert
-    paper-quoted anchors, monotonicity, sign changes across phases, model-selectability, FDTD
-    propagation at c / CFL stability / reflection + absorption / 1/r decay / force shielding.
+    ComputeRadialSuctionImpulseStrength, SampleFieldForce, AnalyzeReverberation, AdvanceBlast, the FDTD
+    plane-wave/stability/symmetry checks, ...) and assert paper-quoted anchors, monotonicity, sign
+    changes across phases, model-selectability, FDTD propagation at c / CFL stability / reflection +
+    absorption / 1/r decay / force shielding / emergent secondary shock / doorway channelling /
+    fine-probe resolution / i- < i+ (net-outward throw).
   - In-editor PIE (L_TestPillar / L_Showcase_Wall): press F to detonate; expanding shock shell +
-    ground dust ring track the red debug sphere; fragments fly outward (VelocityGain controls speed);
-    charge mass changes ring size and reach. Phase 3: the AcousticSolver draws the voxelized solid
+    ground dust ring track the red debug sphere; fragments fly outward (VelocityGain controls speed) and
+    rigid bodies are thrown OUT then tugged back, identically at normal speed and slomo (Path-B impulse
+    fix); charge mass changes ring size and reach. Phase 3: the AcousticSolver draws the voxelized solid
     surface + a live pressure slice; objects behind a wall are shielded (less throw + less damage).
+  - PIE bunker (L_BunkerRoom): a sealed voxelized room (Cell Size small enough that walls span >=3
+    cells; Grid Extent enclosing the room) contains the field; with a Probe Actor inside + Record Probe
+    on, the log reports the direct + SECONDARY peak (reverberation delay). A doorway lets the wave
+    channel out. (Grid sizing: cells = (2*Extent/dx)^3; keep ~<=250k for smooth real-time.)
   - Per-step protocol: propose -> approve -> implement -> terminal Build.sh -> headless tests ->
     PIE confirm -> next step. Every step adds at least one test; nothing regresses.
 

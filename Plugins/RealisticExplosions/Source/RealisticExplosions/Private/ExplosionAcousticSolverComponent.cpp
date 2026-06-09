@@ -64,10 +64,14 @@ public:
 			}
 		}
 		Publish();
+		bFinished.store(true);   // full duration simulated -> the probe/damage report may now read it
 		return 0;
 	}
 
 	virtual void Stop() override { bStop.store(true); }
+
+	/** True once Run() has stepped the solver to the full blast duration (or been stopped). */
+	bool IsFinished() const { return bFinished.load(); }
 
 	void SetElapsedTarget(double T) { ElapsedTarget.store(T); }
 
@@ -113,6 +117,7 @@ private:
 
 	std::atomic<double> ElapsedTarget{ 0.0 };
 	std::atomic<bool>   bStop{ false };
+	std::atomic<bool>   bFinished{ false };   // set when Run() has simulated the full duration
 	FCriticalSection    PublishLock;
 	TArray<float>       Snapshot;
 	TArray<float>       PublishedProbe;            // Step 8b -- published copy (under PublishLock)
@@ -158,7 +163,15 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
 		UE::RealisticExplosions::Atmosphere::c0_mps,
 		0.5);
 
-	UE::RealisticExplosions::Voxel::VoxelizeSceneIntoMask(GetWorld(), Solver.Grid, Solver.Solid, ECC_WorldStatic);
+	// Exclude non-structural actors from voxelization so they don't become walls: the epicenter itself
+	// and the Probe Actor marker (a WorldStatic mesh would otherwise voxelize its own cells solid,
+	// making the probe sample a solid cell -> always 0).
+	TArray<AActor*> IgnoreActors;
+	if (AActor* OwnerActor = GetOwner()) { IgnoreActors.Add(OwnerActor); }
+	if (ProbeActor) { IgnoreActors.Add(ProbeActor); }
+
+	UE::RealisticExplosions::Voxel::VoxelizeSceneIntoMask(GetWorld(), Solver.Grid, Solver.Solid,
+		ECC_WorldStatic, IgnoreActors);
 	bVoxelized = true;
 
 	UE_LOG(LogTemp, Display, TEXT("RX Acoustic: voxelized %dx%dx%d grid (dx=%.1f cm), %d solid cells."),
@@ -197,6 +210,7 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	// Step 7b/8 -- reset geometry-aware damage tracking + probe recording for this run.
 	PeakOverpressure_Pa.Reset();
 	ProbeHistory.Reset();
+	PeakField.Reset();
 	bBlastEndHandled = false;
 
 	SourceCell     = Solver.Grid.WorldToCellClamped(Center);
@@ -276,11 +290,26 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 		if (bDriveForces)       { ApplyFieldForces(); }
 		if (bApplyFieldDamage)  { AccumulatePeakOverpressure(); }
 		if (bRecordProbe)       { RecordProbeSample(); }
-		if (bDrawPressureField) { DrawPressureSliceDebug(); }
+		if (bDrawPressureField)
+		{
+			// Accumulate the per-cell peak |p| for the peak-hold reach map, then draw the slice.
+			if (PeakField.Num() != FieldSnapshot.Num())
+			{
+				PeakField.Init(0.0f, FieldSnapshot.Num());
+			}
+			for (int32 c = 0; c < FieldSnapshot.Num(); ++c)
+			{
+				PeakField[c] = FMath::Max(PeakField[c], FMath::Abs(FieldSnapshot[c]));
+			}
+			DrawPressureSliceDebug();
+		}
 	}
 
-	// Once the blast window has elapsed: apply geometry-aware damage + report the probe (once).
-	if (Worker && !bBlastEndHandled && BlastElapsed_s >= BlastDuration_s)
+	// Apply geometry-aware damage + report the probe ONCE the worker has simulated the FULL blast
+	// duration (not merely when wall-clock BlastElapsed elapses). At normal speed a large grid lags
+	// real time, so gating on the worker's completion gives the complete, frame-rate-independent
+	// probe history + peak overpressure (otherwise the report grabs a truncated early-time history).
+	if (Worker && !bBlastEndHandled && Worker->IsFinished())
 	{
 		if (bApplyFieldDamage) { ApplyFieldDamage(); }
 		if (bRecordProbe)      { ReportProbe(); }
@@ -537,30 +566,56 @@ void UExplosionAcousticSolverComponent::DrawPressureSliceDebug()
 	{
 		return;
 	}
+	// Peak-hold (persistent reach map) uses PeakField; otherwise the instantaneous (signed) snapshot.
+	const bool bPeak = bDrawPressurePeakHold && PeakField.Num() == G.NumCells();
+	const TArray<float>& Src = bPeak ? PeakField : FieldSnapshot;
+	if (Src.Num() != G.NumCells())
+	{
+		return;
+	}
 	const int32 k = FMath::Clamp(SourceCell.Z, 0, G.Nz - 1);
 
+	// Normalize colour to the slice's max |p|.
 	float MaxAbs = 1.0e-3f;
-	for (const float P : FieldSnapshot)
+	for (int32 j = 0; j < G.Ny; ++j)
+	for (int32 i = 0; i < G.Nx; ++i)
 	{
-		MaxAbs = FMath::Max(MaxAbs, FMath::Abs(P));
+		MaxAbs = FMath::Max(MaxAbs, FMath::Abs(Src[G.Index(i, j, k)]));
 	}
-	const float Thresh = 0.03f * MaxAbs;
-	const FVector BoxExtent(static_cast<float>(G.CellSize_cm * 0.5));
-	const int32 MaxDraw = 3000;
-	int32 Drawn = 0;
 
-	for (int32 j = 0; j < G.Ny && Drawn < MaxDraw; ++j)
-	for (int32 i = 0; i < G.Nx && Drawn < MaxDraw; ++i)
+	// Draw the WHOLE air slice (no |p| threshold removal) coloured by pressure, so the compression
+	// front / suction tail / undisturbed region are all visible. Cost-capped by a stride over the
+	// drawable cells; DrawDebugPoint (cell-sized) is far cheaper than per-cell wireframe boxes.
+	// Instantaneous: draw ALL air cells (no cutoff -- a continuous coloured sheet, no flicker).
+	// Peak-hold: drop numerical dust so the reach map shows only where the wave MEANINGFULLY reached.
+	const float DrawCut = bPeak ? 0.02f * MaxAbs : 0.0f;
+	int32 Drawable = 0;
+	for (int32 j = 0; j < G.Ny; ++j)
+	for (int32 i = 0; i < G.Nx; ++i)
 	{
-		const float P = FieldSnapshot[G.Index(i, j, k)];
-		if (FMath::Abs(P) < Thresh)
-		{
-			continue;
-		}
-		const float T   = FMath::Clamp(FMath::Abs(P) / MaxAbs, 0.0f, 1.0f);
-		const FColor Col = FLinearColor(T, 0.0f, 1.0f - T).ToFColor(true);   // blue (low) -> red (high)
-		DrawDebugBox(World, G.CellCenterToWorld(i, j, k), BoxExtent, Col,
-			/*bPersistent*/ false, /*LifeTime*/ -1.0f, /*DepthPriority*/ 0, /*Thickness*/ 1.0f);
-		++Drawn;
+		if (Solver.IsSolid(i, j, k)) { continue; }
+		const float A = FMath::Abs(Src[G.Index(i, j, k)]);
+		if (A < DrawCut) { continue; }
+		++Drawable;
+	}
+	if (Drawable == 0)
+	{
+		return;
+	}
+	const int32 MaxDraw = 6000;
+	const int32 Stride  = FMath::Max(1, Drawable / MaxDraw);
+	const float PointSize = static_cast<float>(G.CellSize_cm);
+
+	int32 Seen = 0;
+	for (int32 j = 0; j < G.Ny; ++j)
+	for (int32 i = 0; i < G.Nx; ++i)
+	{
+		if (Solver.IsSolid(i, j, k)) { continue; }
+		const float P = Src[G.Index(i, j, k)];
+		if (FMath::Abs(P) < DrawCut) { continue; }
+		if ((Seen++ % Stride) != 0) { continue; }
+		const FColor Col = UE::RealisticExplosions::Voxel::PressureToDebugColor(P, MaxAbs, /*bSigned*/ !bPeak);
+		DrawDebugPoint(World, G.CellCenterToWorld(i, j, k), PointSize, Col,
+			/*bPersistent*/ false, /*LifeTime*/ -1.0f);
 	}
 }

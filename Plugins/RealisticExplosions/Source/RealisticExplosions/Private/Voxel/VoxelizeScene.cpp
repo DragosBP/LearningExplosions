@@ -1,6 +1,8 @@
 #include "Voxel/VoxelizeScene.h"
 #include "Engine/World.h"
 #include "CollisionShape.h"
+#include "CollisionQueryParams.h"
+#include "GameFramework/Actor.h"
 
 namespace UE::RealisticExplosions::Voxel
 {
@@ -20,23 +22,28 @@ void RasterizeSolidMask(const FExplosionVoxelGrid& Grid, TArray<uint8>& OutSolid
 	}
 }
 
-bool IsWorldPointSolid(const UWorld* World, const FVector& P, ECollisionChannel Channel, float HalfExtent_cm)
+bool IsWorldPointSolid(const UWorld* World, const FVector& P, ECollisionChannel Channel,
+	float HalfExtent_cm, const FCollisionQueryParams& QueryParams)
 {
 	if (!World)
 	{
 		return false;
 	}
 	const FCollisionShape Box = FCollisionShape::MakeBox(FVector(HalfExtent_cm));
-	return World->OverlapBlockingTestByChannel(P, FQuat::Identity, Channel, Box);
+	return World->OverlapBlockingTestByChannel(P, FQuat::Identity, Channel, Box, QueryParams);
 }
 
 void VoxelizeSceneIntoMask(const UWorld* World, const FExplosionVoxelGrid& Grid,
-	TArray<uint8>& OutSolid, ECollisionChannel Channel)
+	TArray<uint8>& OutSolid, ECollisionChannel Channel, const TArray<AActor*>& IgnoreActors)
 {
 	const float Half = static_cast<float>(Grid.CellSize_cm * 0.5);
-	RasterizeSolidMask(Grid, OutSolid, [World, Channel, Half](const FVector& Center) -> bool
+	// Build the ignore list once -- the probe marker + the epicenter must NOT be voxelized as walls
+	// (a WorldStatic marker would otherwise mark its own cells solid, e.g. the probe sphere).
+	FCollisionQueryParams Params(FName(TEXT("RXVoxelize")), /*bTraceComplex*/ false);
+	Params.AddIgnoredActors(IgnoreActors);
+	RasterizeSolidMask(Grid, OutSolid, [World, Channel, Half, &Params](const FVector& Center) -> bool
 	{
-		return IsWorldPointSolid(World, Center, Channel, Half);
+		return IsWorldPointSolid(World, Center, Channel, Half, Params);
 	});
 }
 }
