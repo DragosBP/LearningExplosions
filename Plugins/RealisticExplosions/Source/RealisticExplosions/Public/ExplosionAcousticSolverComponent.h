@@ -42,6 +42,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bReflectGround = true;
 
+	/** Step 9b -- outer grid box absorbs outgoing waves (open-domain truncation, Mur ABC) so the blast
+	 *  does not echo off the invisible grid edge. Internal walls / the ground plane still reflect (Solid
+	 *  mask). Turn OFF only for a deliberately sealed box (waves ring off the grid edge). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	bool bOpenBoundaries = true;
+
 	/** Draw the voxelized solid wall surface (debug preview). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
 	bool bDrawVoxelization = false;

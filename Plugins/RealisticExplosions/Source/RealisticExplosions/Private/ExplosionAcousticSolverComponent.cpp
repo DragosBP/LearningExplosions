@@ -210,6 +210,11 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
 		UE::RealisticExplosions::Atmosphere::c0_mps,
 		0.5);
 
+	// Step 9b -- open-domain truncation: the artificial outer grid box absorbs outgoing waves (Mur ABC)
+	// so an open-scene blast does not echo off the invisible grid edge and ring. Internal reflectors
+	// (the ground plane below + voxelized walls) still reflect via the Solid mask -- only the box absorbs.
+	Solver.SetAbsorbingBoundaries(bOpenBoundaries);
+
 	// Exclude non-structural actors from voxelization so they don't become walls: the epicenter itself
 	// and the Probe Actor marker (a WorldStatic mesh would otherwise voxelize its own cells solid,
 	// making the probe sample a solid cell -> always 0).

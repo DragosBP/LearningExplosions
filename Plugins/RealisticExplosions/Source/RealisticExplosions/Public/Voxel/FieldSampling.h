@@ -33,9 +33,11 @@ namespace UE::RealisticExplosions::Voxel
 
 	/**
 	 * Phase 3 (Step 8) -- analyse a probe pressure time-series for an emergent SECONDARY shock.
-	 * OutDirectPeak/Idx = the first significant |p| peak (direct arrival); OutSecondaryPeak/Idx = the
-	 * largest |p| peak AFTER the field has dipped back down (a wall-reflection rebound), or 0 / -1 if
-	 * none. A confined (reverberant) scene yields a secondary peak; an open scene does not. Pure.
+	 * OutDirectPeak/Idx = the first significant |p| peak (direct arrival). OutSecondaryPeak/Idx = the
+	 * largest later SAME-SIGN rebound after the direct pulse settles (a rigid-surface reflection
+	 * preserves polarity), or 0 / -1 if none. The same-sign rule rejects the direct arrival's OWN
+	 * (opposite-sign) rarefaction lobe, so a lone free-field pulse correctly reports no secondary; only
+	 * a genuinely confined / reverberant scene yields one. Pure.
 	 */
 	void AnalyzeReverberation(const TArray<float>& Pressure, float& OutDirectPeak, int32& OutDirectIdx,
 		float& OutSecondaryPeak, int32& OutSecondaryIdx);

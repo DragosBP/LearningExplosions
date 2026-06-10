@@ -1,11 +1,15 @@
 # RealisticExplosions -- Technical Design Document
 
-ASCII-only. Last updated 2026-06-08 (Phase 3, through Step 8b -- voxel acoustic hybrid solver:
+ASCII-only. Last updated 2026-06-10 (Phase 3, through Step 9b -- voxel acoustic hybrid solver:
 grid, FDTD core, boundaries, hybrid source coupling, scene voxelization, real-time async run,
 geometry-aware forces + damage, the confined/bunker showcase with emergent secondary shock +
 doorway diffraction, and the worker-side fine-resolution reverberation probe. Also includes the
 Phase-2D Path-B fix: rigid-body throw converted from a frame-rate-dependent per-tick force to two
-frame-rate-independent arrival impulses). Source links are given inline in each part that uses them;
+frame-rate-independent arrival impulses), plus Step 9 (cell-budget perf cap + voxelization timing +
+rigid ground plane), Step 9b (absorbing outer boundary + AnalyzeReverberation same-sign tightening),
+and the Phase-2D acoustic-field momentum-flux impulse for in-grid bodies. NOTE: the roadmap is now
+SEVEN phases -- VFX moved to a new Phase 6 and showcase levels to a new Phase 7 (see section 8). Source
+links are given inline in each part that uses them;
 the full citation list with links is section 11.
 
 PRIMARY GOAL: a real-time explosion system/simulation for Unreal Engine 5.7 that is as
@@ -94,11 +98,17 @@ Functionalities IMPLEMENTED so far:
     secondary peak with the reverberation delay.
 
 Functionalities PLANNED:
-  - Phase 3 remaining: 3D scale-up + perf tune + ground reflection (Step 9); VFX visualization of the
-    field / channelled effects (Step 10).
-  - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; scorch decals; etc.
+  - Phase 3 remaining: none in core -- Steps 9 (3D scale-up + perf cap + ground reflection) and 9b
+    (absorbing outer boundary + AnalyzeReverberation tightening) are DONE; the old Step 10 VFX
+    visualization moved to Phase 6.
+  - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; (scorch decals etc.
+    moved to Phase 6).
   - UMG parameter inspector, runtime subsystem, editor module, directional charge shapes (Phase 4).
-  - Fragmentation, GPU voxel, modular destructible building, audio/camera/networking (Phase 5).
+  - GPU voxel solver + hybrid-seam scale-up, LOD, multi-blast, networking (Phase 5).
+  - VFX & presentation: pressure-field visualization, shrapnel (NS_Shrapnel), scorch/blast decals,
+    post-process distortion, audio + camera shake (Phase 6).
+  - Showcase & comparison levels: bunker / bridge / wall / modular building / projectile-launch +
+    type/size/shape comparison scenes (Phase 7).
 
 
 # 2. PROJECT STRUCTURE
@@ -744,9 +754,10 @@ Solver" -- full consolidation into one inspector is Phase 4.
 
 # 8. PHASES AND STEPS
 
-Five phases total. Phase 1 = analytical MVP [COMPLETE]; Phase 2 = Niagara + heat + realism, Steps
+Seven phases total. Phase 1 = analytical MVP [COMPLETE]; Phase 2 = Niagara + heat + realism, Steps
 1-12 [COMPLETE] (+ Phase 2D backlog, incl. the Path-B impulse fix [DONE]); Phase 3 = voxel acoustic
-hybrid [IN PROGRESS, through Step 8b].
+hybrid [IN PROGRESS, through Step 9b]; Phase 4 = tooling/interactivity; Phase 5 = advanced physics &
+perf; Phase 6 = VFX & presentation; Phase 7 = showcase & comparison levels.
 
 --------------------------------------------------------------------------------
 PHASE 1 -- MVP analytical solver + fractured-pillar showcase  [COMPLETE]
@@ -824,10 +835,15 @@ PHASE 2D -- Deferred / High-Risk / Final-Cleanup Backlog   [BACKLOG]
   per-tick Friedlander force to TWO frame-rate-independent arrival impulses (outward i+ at Ta, inward
   0.4*i+ suction at Ta+T+; AD-20, 3.2b). New helper ComputeRadialSuctionImpulseStrength; test
   FRX_PathB_RigidBodyImpulseMomentum.
-  STILL PENDING: Step 10 (per-cluster smooth sweep, high-risk Chaos item-index work); the Step 5d VFX
-  DebugMode Niagara authoring (C++ done); scorch / blast decals; post-process distortion volume; drag
-  / dynamic-pressure (Cd*q) impulse + per-chunk effective area; arrival-time-staggered damage; the
-  acoustic-field per-tick force (in-grid bodies) -> same impulse treatment.
+  ACOUSTIC-FIELD IMPULSE [DONE]: the voxel field force on in-grid bodies (formerly a per-tick
+  -grad p AddForce, frame-rate-dependent) is now a worker-integrated MOMENTUM-FLUX impulse
+  integral(p*v)/c, applied once via AddImpulse at blast end (gated on Worker->IsFinished()). Note
+  integral(-grad p) dt cancels to ~0 once a linear pulse passes; the momentum flux is strictly outward.
+  Test FRX_FDTD_FieldImpulseOutward.
+  STILL PENDING: Step 10 (per-cluster smooth sweep, high-risk Chaos item-index work); drag /
+  dynamic-pressure (Cd*q) impulse + per-chunk effective area; arrival-time-staggered damage.
+  MOVED to Phase 6 (VFX): Step-5d DebugMode Niagara authoring (C++ done); scorch / blast decals;
+  post-process distortion volume.
 
 --------------------------------------------------------------------------------
 PHASE 3 -- Voxel acoustic hybrid solver + confined/bunker scene   [IN PROGRESS]
@@ -860,12 +876,23 @@ validate 2D first then 3D; forces+damage first (VFX later). Physics + sources de
   8b. Worker-side fine-resolution probe: record the probe cell every FDTD step (~0.1 ms) on the      [DONE]
       worker (game-frame sampling was too coarse to resolve the echo); AdvanceBlast optional probe
       params + FetchProbeHistory + ReportProbe; test FDTD_ProbeRecordsFineHistory.
-  9.  3D scale-up of the validated core + perf tune + ground reflection.                    [PLANNED]
-  10. VFX visualization of the pressure field / channelled effects.                         [PLANNED, later]
+  9.  3D scale-up (core was already 3D -> validated) + perf cap (MaxVoxelCells cell-budget that         [DONE]
+      coarsens dx when exceeded + voxelization timing log) + rigid GROUND-PLANE reflection
+      (downward WorldStatic trace -> mark sub-ground cells Solid; bReflectGround). Tests
+      FDTD_SphericalSymmetry3D + FDTD_GroundPlaneReflects.
+  9b. Absorbing OUTER grid boundary (Mur open-domain truncation; bOpenBoundaries) so open scenes        [DONE]
+      stop ringing off the artificial grid box + AnalyzeReverberation SAME-SIGN tightening (a rigid
+      reflection preserves polarity, so the direct pulse's own opposite-sign rarefaction is no longer
+      mislabelled as a secondary -> no phantom free-field reverberation). Tests
+      FDTD_OpenBoundaryDrainsEnergy3D + Field_ReverberationRejectsDirectRarefaction.
+  10. VFX visualization of the pressure field / channelled effects.            [MOVED -> Phase 6]
 
 Test count progression (Phase 3): 48 (end Phase 2) -> 50 (grid) -> 53 (FDTD core) -> 55 (boundaries)
   -> 57 (hybrid source) -> 58 (voxelization) -> 59 (async driver) -> 60 (field force) -> 61 (damage frac)
-  -> 63 (Step 8: secondary shock + doorway) -> 64 (Step 8b: fine probe) -> 65 (Phase-2D Path-B impulse fix).
+  -> 63 (Step 8: secondary shock + doorway) -> 64 (Step 8b: fine probe) -> 65 (Phase-2D Path-B impulse fix)
+  -> 66 (colour-map slice draw) -> 67 (Phase-2D acoustic momentum-flux impulse) -> 69 (Step 9: 3D
+  symmetry + ground-plane reflect) -> 70 (Step 9b: open-boundary drain) -> 71 (Step 9b: reverberation
+  same-sign rejection). CURRENT TOTAL: 71.
 
 --------------------------------------------------------------------------------
 PHASE 4 -- Tooling + interactivity   [PLANNED, names only]
@@ -874,10 +901,32 @@ PHASE 4 -- Tooling + interactivity   [PLANNED, names only]
   charge-shape models (cylinder/plate/shaped).
 
 --------------------------------------------------------------------------------
-PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
+PHASE 5 -- Advanced physics & perf   [PLANNED, names only]
 --------------------------------------------------------------------------------
-  Fragmentation model, GPU voxel solver, modular destructible building scene, audio, camera shake,
-  networking.
+  GPU voxel solver (port FDTD Step to Niagara Simulation Stages) = the hybrid-seam scale-up: bodies
+  OUTSIDE the bounded grid are currently thrown wall-blind by analytical Path B, so a larger/finer GPU
+  grid makes more of the scene geometry-aware (LOS-occlusion Path B is the cheap backup). Plus LOD
+  tuning, multi-blast stress test, deterministic-resim networking.
+
+--------------------------------------------------------------------------------
+PHASE 6 -- VFX & presentation   [PLANNED, names only]
+--------------------------------------------------------------------------------
+  Pressure-field / channelled-effect visualization (was Phase 3 Step 10); shrapnel emitter + NS_Shrapnel
+  (was Phase 5); scorch / blast decals; post-process distortion volume; the deferred Step-5d DebugMode
+  Niagara authoring (C++ side done); dust/fireball visual polish; audio + camera shake. NOTE: Phase-2
+  VFX (NS_Shockwave / NS_Fireball / NS_DustMushroom + the MPC shock material) is already DONE in Phase
+  2; this phase is the REMAINING / advanced presentation layer, separated so physics + tooling phases
+  are not gated on cosmetics.
+
+--------------------------------------------------------------------------------
+PHASE 7 -- Showcase & comparison levels   [PLANNED, names only]
+--------------------------------------------------------------------------------
+  The single demonstration phase: show every feature and how outputs DIFFER. Consolidates the scenes
+  built incrementally in earlier phases (pillar/bridge, wall L_Showcase_Wall, bunker L_BunkerRoom) and
+  adds: a modular destructible building (was Phase 5), a projectile launched by an explosion, and
+  side-by-side COMPARISON scenes varying one knob at a time -- explosion TYPE (relative effectiveness),
+  charge SIZE (mass), charge SHAPE (sphere/cylinder/plate; needs Phase 4 directional shapes). Includes
+  the per-scene editor authoring guide.
 
 
 # 9. KNOWN ISSUES, LIMITATIONS, AND PARKED ITEMS
@@ -898,9 +947,12 @@ PHASE 5 -- Advanced realism + polish   [PLANNED, names only]
   - FRAME-RATE UNDER-SAMPLING of the ms-scale waveform (Path B FIXED): the old per-tick Path B force
     integrated the sharp waveform as force x dt, under-sampling the positive spike and over-sampling
     the suction -> frame-rate-dependent net-inward "suck-in". FIXED -- Path B (and GC fragments) now
-    use one-shot arrival IMPULSES (AD-6, AD-20, 3.2b), identical at any framerate. STILL OPEN: the
-    voxel field force (ApplyFieldForces, -grad p per tick) on IN-grid bodies has the same per-tick
-    sensitivity -> integrate-over-passage to an impulse is parked (Phase 4).
+    use one-shot arrival IMPULSES (AD-6, AD-20, 3.2b), identical at any framerate. The voxel field
+    force on IN-grid bodies (formerly ApplyFieldForces, -grad p per tick -- same sensitivity) is now
+    FIXED too: the worker integrates a per-cell MOMENTUM-FLUX impulse integral(p*v)/c at FDTD
+    resolution and ApplyFieldImpulses applies it once at blast end -- frame-rate-independent.
+    (integral(-grad p) dt would cancel to ~0 once a linear pulse fully passes; the momentum flux is
+    strictly outward and geometry-aware. Test FRX_FDTD_FieldImpulseOutward.)
 
   - PATH-B SUCTION IS A FRACTION OF i+, NOT THE RAW i-: the only empirical negative impulse (Rigby)
     is reflected-hemispherical basis and ~8x the incident i+ at Z~1, which would suck bodies in hard.

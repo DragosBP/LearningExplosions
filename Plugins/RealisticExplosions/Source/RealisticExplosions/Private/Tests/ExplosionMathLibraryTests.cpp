@@ -1461,6 +1461,35 @@ bool FRX_FDTD_AbsorbingBoundary::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_OpenBoundaryDrainsEnergy3D,
+	"RealisticExplosions.Voxel.FDTD_OpenBoundaryDrainsEnergy3D", RX_TEST_FLAGS)
+bool FRX_FDTD_OpenBoundaryDrainsEnergy3D::RunTest(const FString&)
+{
+	// Step 9b -- at the RUNTIME Courant (CourantSafety 0.5 -> S ~ 0.29, where Mur is a poorer absorber
+	// than the near-exact 1D FDTD_AbsorbingBoundary case) a full-3D open box must still DRAIN an outgoing
+	// blast (no rigid-edge ringing), whereas a rigid box RETAINS it. This is the artifact the runtime
+	// open-domain truncation fixes (otherwise the grid box rings and inflates probe/damage/impulse).
+	const double c = 343.0, rho = 1.225;
+	auto RunRetained = [&](bool bAbsorb) -> double
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 25.0, 32, 32, 32);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);   // runtime Courant safety
+		S.SetAbsorbingBoundaries(bAbsorb);
+		S.AddSoftSource(FIntVector(16, 16, 16), 2.0, 1.0f);   // single Gaussian pressure blob at centre
+		const double E0 = S.AcousticEnergy();
+		for (int64 n = 0; n < 300; ++n) { S.Step(); }         // long enough to hit all 6 faces repeatedly
+		return (E0 > 0.0) ? S.AcousticEnergy() / E0 : 0.0;
+	};
+
+	const double Rigid     = RunRetained(false);
+	const double Absorbing = RunRetained(true);
+	TestTrue(*FString::Printf(TEXT("rigid box retains energy (%.3g > 0.7)"), Rigid), Rigid > 0.7);
+	TestTrue(*FString::Printf(TEXT("open box drains energy (%.3g < 0.5)"), Absorbing), Absorbing < 0.5);
+	TestTrue(*FString::Printf(TEXT("open << rigid (%.3g < 0.6*%.3g)"), Absorbing, Rigid),
+		Absorbing < 0.6 * Rigid);
+	return true;
+}
+
 // ===========================================================================
 // Phase 3 Step 4 -- hybrid source coupling (analytical wave -> voxel grid)
 // ===========================================================================
@@ -1909,6 +1938,47 @@ bool FRX_FDTD_GroundPlaneReflects::RunTest(const FString&)
 	TestTrue(*FString::Printf(TEXT("free-air probe got signal (%.4g)"), PeakFree), PeakFree > 1.0e-4f);
 	TestTrue(*FString::Printf(TEXT("ground plane reinforces near-ground peak (%.4g > %.4g)"),
 		PeakGround, PeakFree), PeakGround > 1.3f * PeakFree);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Field_ReverberationRejectsDirectRarefaction,
+	"RealisticExplosions.Voxel.Field_ReverberationRejectsDirectRarefaction", RX_TEST_FLAGS)
+bool FRX_Field_ReverberationRejectsDirectRarefaction::RunTest(const FString&)
+{
+	using namespace UE::RealisticExplosions::Voxel;
+
+	// A blast pulse is BIPOLAR: a compression then its own (often comparable / larger) rarefaction.
+	// In an OPEN scene that suction lobe must NOT be reported as a "secondary" reflection -- the old
+	// heuristic did (it took the largest |p| after the dip), which is what produced a phantom secondary
+	// in a reflector-free field. A genuine reflection preserves polarity (same sign as the direct).
+	auto Bipolar = [](int32 N) -> TArray<float>
+	{
+		TArray<float> R; R.Init(0.0f, N);
+		for (int32 t = 0; t < N; ++t)
+		{
+			const float Comp =  100.0f * FMath::Exp(-0.5f * FMath::Square((t - 50) / 5.0f));
+			const float Rare = -120.0f * FMath::Exp(-0.5f * FMath::Square((t - 80) / 6.0f)); // suction LARGER
+			R[t] = Comp + Rare;
+		}
+		return R;
+	};
+	float dP, sP; int32 dI, sI;
+
+	// (1) Lone bipolar pulse, no reflector -> direct detected, but NO secondary (suction is opposite sign).
+	TArray<float> Open = Bipolar(400);
+	AnalyzeReverberation(Open, dP, dI, sP, sI);
+	TestTrue(*FString::Printf(TEXT("direct detected (%.0f @ %d)"), dP, dI), dI != INDEX_NONE && dP > 0.0f);
+	TestEqual(TEXT("no false secondary from the direct's own (larger) rarefaction"), sI, (int32)INDEX_NONE);
+
+	// (2) Same pulse + a genuine SAME-SIGN reflection later -> secondary IS detected, after the direct.
+	TArray<float> Reverb = Bipolar(400);
+	for (int32 t = 0; t < 400; ++t)
+	{
+		Reverb[t] += 70.0f * FMath::Exp(-0.5f * FMath::Square((t - 250) / 5.0f));
+	}
+	AnalyzeReverberation(Reverb, dP, dI, sP, sI);
+	TestTrue(*FString::Printf(TEXT("real same-sign reflection detected as secondary (%.0f @ %d > %d)"),
+		sP, sI, dI), sI != INDEX_NONE && sI > dI && sP > 0.0f);
 	return true;
 }
 

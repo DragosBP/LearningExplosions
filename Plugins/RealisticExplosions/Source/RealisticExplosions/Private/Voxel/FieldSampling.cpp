@@ -88,15 +88,35 @@ void AnalyzeReverberation(const TArray<float>& Pressure, float& OutDirectPeak, i
 		++j;
 	}
 
-	// Secondary: the largest |p| AFTER the field has dipped below Thr (a rebound / reflection).
-	for (int32 k = j; k < N; ++k)
+	// Secondary (reverberation): the direct arrival is BIPOLAR -- a compression immediately followed by
+	// its OWN (opposite-sign) rarefaction. A reflection off a rigid surface preserves polarity, so a
+	// genuine rebound returns with the SAME sign as the direct compression. So: advance past the direct
+	// pulse until the field first settles (drops below QuietThr), then take the largest later SAME-SIGN
+	// excursion. This rejects (a) the direct pulse's own suction lobe (opposite sign) and (b) a lone
+	// free-field pulse (no later same-sign peak) -- both of which the old "largest |p| after the dip"
+	// wrongly reported as reverberation in an open scene.
+	const float QuietThr     = 0.15f * GlobalMax;
+	const float DirectSigned = Pressure[OutDirectIdx];
+	int32 k = OutDirectIdx;
+	while (k < N && FMath::Abs(Pressure[k]) >= QuietThr) { ++k; }   // skip the rest of the direct pulse
+	for (; k < N; ++k)
 	{
-		const float A = FMath::Abs(Pressure[k]);
+		const float Pk = Pressure[k];
+		if (Pk * DirectSigned <= 0.0f)
+		{
+			continue;   // opposite sign -> the direct's own rarefaction (not a same-polarity reflection)
+		}
+		const float A = FMath::Abs(Pk);
 		if (A > OutSecondaryPeak)
 		{
 			OutSecondaryPeak = A;
 			OutSecondaryIdx  = k;
 		}
+	}
+	if (OutSecondaryPeak < Thr)   // no significant same-sign rebound after the direct pulse settled
+	{
+		OutSecondaryPeak = 0.0f;
+		OutSecondaryIdx  = INDEX_NONE;
 	}
 }
 
