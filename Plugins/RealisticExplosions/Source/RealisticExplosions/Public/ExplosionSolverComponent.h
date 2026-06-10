@@ -8,27 +8,25 @@
 #include "ExplosionSolverComponent.generated.h"
 
 class UExplosionProfile;
-class UBlastFieldNode_Friedlander;
 class UGeometryCollectionComponent;
 class UNiagaraComponent;
 class UExplosionAcousticSolverComponent;
 struct FChaosBreakEvent;
 
 /**
- * Per-explosion solver. Inherits UFieldSystemComponent so it can call the protected
- * DispatchFieldCommand (see FieldSystemComponent.h:288). On Detonate() it captures the profile
- * state, enables tick, and each tick dispatches a transient FFieldSystemCommand into the Chaos
- * solver via the Friedlander field node (Step 6).
+ * Per-explosion solver. Inherits UFieldSystemComponent so it can still call the protected
+ * DispatchFieldCommand. On Detonate() it captures the profile state, enables tick, and each tick
+ * drives the blast via IMPULSE-based paths (frame-rate-independent).
  *
- * As of Step 6 the tick runs TWO dispatch paths:
- *   Path A -- Field System: the UBlastFieldNode_Friedlander UObject (held persistently) updates
- *             its params each tick and produces a fresh native FFieldNode<FVector> that computes
- *             Pso(R, t) per Chaos sample point. This is the architecturally correct path and
- *             will drive Geometry Collection chunks at Step 8. Currently invisible on plain
- *             UStaticMeshComponent rigid bodies in our 5.7 setup.
- *   Path B -- Direct AddForce on overlapping primitives: keeps Step 5's visible smoke-test path
- *             alive on plain rigid bodies until Step 8 validates Path A against a GC. Step 8
- *             can then decide whether to remove Path B or keep it as a non-GC fallback.
+ * NOTE: the original Path A -- a per-tick Chaos Field_LinearForce built from a Friedlander field node
+ * -- was RETIRED. A force field integrates as force*dt, which under-samples the sharp ms-scale
+ * Friedlander spike at coarse frame rates (the throw worked only in slow motion). The analytical
+ * formulas (Pso/Friedlander/Karlos/i+) are unchanged; they now feed the impulse paths + the acoustic
+ * source. Active paths each tick:
+ *   Path A2 (DispatchStrainField)         -- arrival-timed GC cluster crumble + radial-impulse throw.
+ *   Path B  (DispatchDirectImpulseToOverlaps) -- arrival impulses on plain rigid bodies OUTSIDE the
+ *           voxel grid (in-grid bodies are deferred to the sibling acoustic solver's momentum-flux
+ *           impulse). GCs are skipped here (Path A2 owns them).
  */
 UCLASS(ClassGroup = (RealisticExplosions), meta = (BlueprintSpawnableComponent))
 class REALISTICEXPLOSIONS_API UExplosionSolverComponent : public UFieldSystemComponent
@@ -158,19 +156,20 @@ public:
 
 	// ===== Solver settings =====
 
-	/** Active duration of the placeholder dispatch (seconds). After this, bActive flips false. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings", meta = (Units = "s", ClampMin = "0.0"))
+	/** Active dispatch window (seconds); after this, bActive flips false. Set by the owning
+	 *  ExplosionEpicenter's Blast Duration at Detonate; this value is the standalone fallback. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Advanced", meta = (Units = "s", ClampMin = "0.0"))
 	double MaxBlastDuration_s = 0.5;
 
 	/** Draw a debug sphere around the active blast region. Useful for the Step 5 smoke test. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Debug")
 	bool bDrawDebugBlastRadius = true;
 
 	/**
 	 * Print a per-chunk on-screen message on every Geometry Collection break (bone index / mass /
 	 * speed). OFF by default -- a fractured GC breaks into ~80 pieces, which floods the screen.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Debug")
 	bool bDrawPerChunkBreakInfo = false;
 
 	/**
@@ -180,7 +179,7 @@ public:
 	 * This is really a structural property; per-target metadata is a Phase 4+ refinement, so it
 	 * lives on the solver for now.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings", meta = (ClampMin = "0.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Tuning", meta = (ClampMin = "0.0"))
 	double CrumbleOverpressureThreshold_kPa = 30.0;
 
 	/**
@@ -190,7 +189,7 @@ public:
 	 * to a loud debug appearance (bright colors, large particles). The DrawDebug primitives are pure
 	 * C++, so they keep working even with the Niagara assets removed.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Debug")
 	bool bDebugVisualization = false;
 
 	// ===== Solver state (read-only at runtime; visible in PIE for inspection) =====
@@ -222,13 +221,6 @@ protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	/**
-	 * Path A -- builds an FBlastFieldGraph_Friedlander native node from the persistent UObject and
-	 * dispatches it with Field_LinearForce. Computes Pso(R, t) per Chaos sample point. Will drive
-	 * Geometry Collection chunks at Step 8.
-	 */
-	void DispatchFriedlanderField();
-
-	/**
 	 * Path A2 -- wave-arrival-timed cluster crumbling + fragment launch. For each nearby Geometry
 	 * Collection, once SimTime crosses the analytical arrival time Ta(R), calls CrumbleActiveClusters()
 	 * to break it and AddRadialImpulse() to throw the freed chunks (Step 7b). NOTE: despite the legacy
@@ -238,9 +230,10 @@ protected:
 	void DispatchStrainField();
 
 	/**
-	 * Path B -- sphere-overlap query on simulating primitives within SearchRadius_cm, then
-	 * Prim->AddForce(...) on each. Step 5 fallback that produces visible motion on plain rigid
-	 * bodies. Will be re-evaluated at Step 8 once Path A is verified against a GC.
+	 * Path B -- sphere-overlap query on simulating primitives within SearchRadius_cm, then two
+	 * arrival IMPULSES per body (outward i+ at Ta, inward 0.4 i+ after T+), scaled by the charge-shape
+	 * factor. Frame-rate-independent. Handles plain rigid bodies OUTSIDE the voxel grid; skips GCs
+	 * (Path A2) and in-grid bodies (deferred to the acoustic solver).
 	 */
 	void DispatchDirectImpulseToOverlaps();
 
@@ -266,14 +259,6 @@ private:
 	/** Phase 3 Step 7 -- sibling acoustic solver (if present); Path B defers in-grid bodies to it. */
 	TWeakObjectPtr<UExplosionAcousticSolverComponent> AcousticSibling;
 
-	/**
-	 * Persistent UObject that carries Friedlander parameters. Allocated lazily on first Detonate
-	 * and reused across all subsequent ticks/blasts -- the underlying UFieldNodeBase IS a UObject,
-	 * so re-creating it per tick would churn the GC. Each tick we update its UPROPERTYs in place
-	 * and call NewEvaluationGraph() to produce a fresh native graph the FFieldSystemCommand owns.
-	 */
-	UPROPERTY(Transient)
-	TObjectPtr<UBlastFieldNode_Friedlander> FriedlanderNode;
 
 	/**
 	 * Phase 2 Step 3 -- the spawned shockwave shell Niagara component, held (bAutoDestroy=false)

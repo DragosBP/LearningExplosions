@@ -175,16 +175,57 @@ double UExplosionMathLibrary::GroundReflectedMass(double W_TNT_kg, bool bIsSurfa
 	return bIsSurfaceBurst ? (1.8 * W_TNT_kg) : W_TNT_kg;
 }
 
+namespace
+{
+	// Quadrupole-gain ceilings for the directional shape factor (Phase 4). Calibrated so the
+	// side-on/axial (cylinder) and normal/edge (plate) contrasts land in the experimental band:
+	// cylinders show radial overpressure growing with L/D, ~2x at moderate L/D and a few-x ceiling for
+	// long rods (Knock & Davies 2015; "Blast loads ... cylindrical shells ... charge orientations,"
+	// Sci. Reports 13, 2023; Zhao et al. 2021); plates differ broadside vs edge-on by ~3x (UFC 3-340-02).
+	constexpr double GMAX_CYL   = 0.9;   // side/axial -> ~2x at L/D=3, saturating ~3.25x for long rods
+	constexpr double GMAX_PLATE = 1.2;   // normal/edge -> up to ~3x at high aspect
+}
+
 double UExplosionMathLibrary::GetChargeShapeFactor(const FChargeGeometry& Geometry, FVector ReceiverDirectionFromCharge)
 {
-	// Step 2: all shapes return 1.0 (spherical-equivalent). The API surface exists so future
-	// directional models can be slotted in without changing call sites.
-	// TODO (Phase 4 -- parameter inspector step): implement Held 1983 for Cylinder, aspect-ratio
-	// factor for Plate, and the jet/side-blast split for Shaped. Use Geometry.AxisDirection and
-	// the unit vector ReceiverDirectionFromCharge to derive the angle off-axis.
-	(void)Geometry;
-	(void)ReceiverDirectionFromCharge;
-	return 1.0;
+	// Directional blast from a non-spherical charge, as the leading axisymmetric multipole correction:
+	// f(dir) = 1 + Q * (sin^2(phi) - 2/3), where phi is the angle between the charge axis and the
+	// receiver direction. (sin^2 - 2/3) = -(2/3) P2(cos phi) is the P2 Legendre term -- its mean over
+	// the sphere is 0, so <f> = 1 EXACTLY: the shape REDISTRIBUTES the blast, it does not add energy.
+	//   Q > 0 -> equatorial (side-on) lobe;  Q < 0 -> polar (axial) lobe;  Q = 0 -> isotropic (sphere).
+	// LongestDimension_m is a near-field quantity and does not enter this far-field angular factor.
+	// Sources: Held 1983; Knock & Davies 2015; Sci. Reports 13 (2023); Zhao 2021; UFC 3-340-02.
+	FVector Axis = Geometry.AxisDirection;
+	FVector Recv = ReceiverDirectionFromCharge;
+	if (!Axis.Normalize() || !Recv.Normalize())
+	{
+		return 1.0;   // degenerate axis / receiver -> treat as isotropic
+	}
+	const double Dot  = FVector::DotProduct(Axis, Recv);
+	const double Sin2 = 1.0 - Dot * Dot;                 // sin^2(phi)
+	const double Ar   = Geometry.AspectRatio;
+
+	double Quad = 0.0;
+	switch (Geometry.Shape)
+	{
+	case EChargeShape::Cylinder:
+		// L/D > 1 (rod) -> Q > 0 (side-on strong); L/D < 1 (disc) -> Q < 0 (axial strong); L/D = 1 -> 0.
+		// No max(Ar,1): the <1 (disc) branch is wanted (Sci. Reports 2023: axial-directed for L/D<1).
+		Quad = FMath::Clamp(GMAX_CYL * (1.0 - 1.0 / FMath::Max(Ar, KINDA_SMALL_NUMBER)),
+		                    -GMAX_CYL, GMAX_CYL);
+		break;
+	case EChargeShape::Plate:
+		// Plate face-NORMAL (= AxisDirection) is strong -> negative Q (polar lobe). Aspect 1 = isotropic.
+		Quad = -FMath::Clamp(GMAX_PLATE * (1.0 - 1.0 / FMath::Max(Ar, 1.0)), 0.0, GMAX_PLATE);
+		break;
+	case EChargeShape::Sphere:
+	case EChargeShape::Shaped:   // focused-jet regime is different physics -> Phase 5; isotropic for now
+	default:
+		return 1.0;
+	}
+
+	// Floor keeps axial/edge loading positive at extreme aspect (the P2 term can drive f negative).
+	return FMath::Max(1.0 + Quad * (Sin2 - 2.0 / 3.0), 0.05);
 }
 
 // ===== Scaled distance & arrival =====

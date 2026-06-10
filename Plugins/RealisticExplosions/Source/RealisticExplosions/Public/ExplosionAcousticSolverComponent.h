@@ -24,72 +24,73 @@ public:
 	UExplosionAcousticSolverComponent();
 
 	/** Half-size of the cubic voxel domain in metres (centred on the owner). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "0.5"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Grid", meta = (ClampMin = "0.5"))
 	double GridExtent_m = 5.0;
 
 	/** Voxel cell size in cm (resolution). Smaller = finer + slower (cells grow as 1/dx^3). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Grid", meta = (ClampMin = "1.0"))
 	double CellSize_cm = 25.0;
 
 	/** Step 9 -- real-time budget: max total voxel cells (Nx*Ny*Nz). If the authored extent/cell-size
 	 *  exceeds this, the cell size is coarsened (extent preserved) and a warning is logged. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "1000"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Grid", meta = (ClampMin = "1000"))
 	int32 MaxVoxelCells = 250000;
 
 	/** Step 9 -- add a rigid ground plane to the voxel field at the ground below the epicenter (downward
 	 *  WorldStatic trace), so surface bursts reflect off the ground. No-op if the ground is below the
 	 *  grid (high air burst). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Field")
 	bool bReflectGround = true;
 
 	/** Step 9b -- outer grid box absorbs outgoing waves (open-domain truncation, Mur ABC) so the blast
 	 *  does not echo off the invisible grid edge. Internal walls / the ground plane still reflect (Solid
 	 *  mask). Turn OFF only for a deliberately sealed box (waves ring off the grid edge). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Field")
 	bool bOpenBoundaries = true;
 
 	/** Draw the voxelized solid wall surface (debug preview). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Debug")
 	bool bDrawVoxelization = false;
 
 	/** Master switch for the whole Phase-3 acoustic system on this epicenter. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Run")
 	bool bEnableAcousticSolver = true;
 
 	/** Step 6 -- voxelize + start the FDTD worker automatically on BeginPlay (standalone preview). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Run")
 	bool bRunOnBeginPlay = true;
 
 	/** Draw a horizontal slice of the live pressure field (debug), coloured by SIGNED pressure
 	 *  (red = compression, blue = suction, dim = undisturbed). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Debug")
 	bool bDrawPressureField = false;
 
 	/** Draw the per-cell PEAK |p| (max ever seen this run) instead of the instantaneous slice -- a
 	 *  persistent "reach map" showing how far the wave got, bounded by the walls. Needs Draw
 	 *  Pressure Field on. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Debug")
 	bool bDrawPressurePeakHold = false;
 
-	/** How long (s) the FDTD worker evolves the field. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "0.0"))
+	/** How long (s) the FDTD worker evolves the field. Set by the owning ExplosionEpicenter's Blast
+	 *  Duration at detonation; this per-component value is the standalone (bRunOnBeginPlay) fallback. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Advanced", meta = (ClampMin = "0.0"))
 	double BlastDuration_s = 0.5;
 
 	/** Step 7 -- apply geometry-aware forces (F = -grad p * gain) to rigid bodies inside the grid. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Field")
 	bool bDriveForces = true;
 
 	/** Phase 2D -- gain scaling the integrated momentum-flux impulse (p*v/c, Pa.s) into a body impulse
 	 *  (lumped effective area; tune in PIE). Larger = stronger geometry-aware throw. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver", meta = (ClampMin = "0.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Field", meta = (ClampMin = "0.0"))
 	double AcousticForceGain = 0.01;
 
 	/** Step 7b -- apply geometry-aware overpressure damage (per-actor peak |p|) at blast end. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Field")
 	bool bApplyFieldDamage = true;
 
 	/** Step 8 -- record the pressure time-history at a probe and log the direct + secondary peak. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Debug")
 	bool bRecordProbe = false;
 
 	/**
@@ -97,7 +98,7 @@ public:
 	 * probe samples the pressure field at THIS actor's world location (must lie inside the voxel grid).
 	 * Used only when Record Probe is on; if unset, nothing is recorded.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Debug")
 	TObjectPtr<AActor> ProbeActor = nullptr;
 
 	/** Build the grid centred at Center and voxelize the scene collision into the solid mask. */

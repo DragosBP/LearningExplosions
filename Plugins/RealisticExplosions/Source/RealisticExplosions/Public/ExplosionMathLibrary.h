@@ -58,21 +58,24 @@ public:
 	static double GroundReflectedMass(double W_TNT_kg, bool bIsSurfaceBurst);
 
 	/**
-	 * Directional shape factor for non-spherical charges. Returns 1.0 for Sphere (the formulas
-	 * are already correct). For Cylinder / Plate / Shaped, Step 2 also returns 1.0 -- the API is
-	 * scaffolded so callers can pass charge geometry through, but the directional physics is not
-	 * implemented until Phase 4 (parameter inspector step).
-	 *
-	 * Future implementation:
-	 *   Cylinder: Held 1983 empirical fit -- factor depends on angle between AxisDirection and
-	 *             ReceiverDirectionFromCharge, plus L/D aspect ratio.
-	 *   Plate:    aspect-ratio-dependent directional factor; broadside vs edge-on differ by ~3x.
-	 *   Shaped:   jet vs side-blast split (different physics regime; Phase 5 stretch).
-	 *
-	 * Receiver direction is a unit vector from the charge centre toward the point of interest.
+	 * Directional blast factor for non-spherical charges (Phase 4). A non-spherical charge is
+	 * anisotropic: a Cylinder sends more blast radially (side-on) than along its ends; a Plate sends
+	 * more along its face normal than edge-on. Modeled as the leading axisymmetric multipole term:
+	 *     f(dir) = 1 + Q * (sin^2(phi) - 2/3)
+	 * with phi = angle between Geometry.AxisDirection and ReceiverDirectionFromCharge. (sin^2 - 2/3) is
+	 * the P2 Legendre term; its spherical mean is 0, so the angular AVERAGE of f is EXACTLY 1 -- the
+	 * shape REDISTRIBUTES blast energy, it does not create any. Q is set by Shape + AspectRatio:
+	 *   Cylinder: Q grows with L/D (radial/side-on lobe); for L/D < 1 (a disc) Q flips negative ->
+	 *             AXIAL lobe (energy directed along the axis).
+	 *   Plate:    negative Q (face-normal/broadside lobe); contrast grows with AspectRatio (~3x max).
+	 *   Sphere / Shaped: 1.0 (Sphere is exact; Shaped's focused jet is a Phase 5 stretch).
+	 * Returns 1.0 for a degenerate (near-zero) axis or receiver. ReceiverDirectionFromCharge points
+	 * from the charge centre toward the point of interest (normalized internally).
+	 * Sources: Held (1983); Knock & Davies (2015); "Blast loads ... cylindrical shells ... charge
+	 * orientations," Sci. Reports 13 (2023); Zhao et al. (2021); UFC 3-340-02 (plate broadside/edge).
 	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
-			  meta = (DisplayName = "Get Charge Shape Factor (Phase 4 stub)"))
+			  meta = (DisplayName = "Get Charge Shape Factor"))
 	static double GetChargeShapeFactor(const FChargeGeometry& Geometry, FVector ReceiverDirectionFromCharge);
 
 	// ===== Scaled distance & arrival =====

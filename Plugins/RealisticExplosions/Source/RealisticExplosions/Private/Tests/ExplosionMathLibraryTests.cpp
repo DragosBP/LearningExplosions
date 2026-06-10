@@ -5,8 +5,6 @@
 #include "ExplosionProfile.h"
 #include "ExplosionSolverComponent.h"
 #include "ExplosionTypes.h"
-#include "Field/BlastFieldNode_Friedlander.h"
-#include "Field/FieldSystem.h"   // FFieldNodeBase::EFieldType
 #include "Voxel/ExplosionVoxelGrid.h"     // Phase 3 Step 1
 #include "Voxel/AcousticFDTDSolver.h"     // Phase 3 Step 2
 #include "Voxel/VoxelizeScene.h"          // Phase 3 Step 5
@@ -70,21 +68,95 @@ bool FRX_GroundReflectedMass::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_GetChargeShapeFactor_Step2Stub,
-	"RealisticExplosions.Math.Charge.GetChargeShapeFactor_Step2Stub", RX_TEST_FLAGS)
-bool FRX_GetChargeShapeFactor_Step2Stub::RunTest(const FString&)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ChargeShapeFactor_Directional,
+	"RealisticExplosions.Math.Charge.ChargeShapeFactor_Directional", RX_TEST_FLAGS)
+bool FRX_ChargeShapeFactor_Directional::RunTest(const FString&)
 {
-	// In Step 2 the function is a stub returning 1.0 for every shape. When Phase 4 implements
-	// directional models for Cylinder/Plate/Shaped, this test should be replaced with one that
-	// checks the actual directionality. Sphere should keep returning 1.0 forever.
-	const FVector Dir(1.0, 0.0, 0.0);
-	FChargeGeometry Geo;
-	for (EChargeShape Shape : { EChargeShape::Sphere, EChargeShape::Cylinder, EChargeShape::Plate, EChargeShape::Shaped })
+	// Phase 4 directional charge shapes: f = 1 + Q*(sin^2 phi - 2/3) about AxisDirection (+Z here).
+	// Cylinder rod (L/D>1): side-on strong. Disc (L/D<1): axial strong (sign flip). Plate: normal strong.
+	const FVector Side(1, 0, 0), SideY(0, 1, 0), Axial(0, 0, 1);
+	const FVector Oblique = FVector(1, 0, 1).GetSafeNormal();
+	auto F = [](EChargeShape Shape, double Ar, const FVector& Dir) -> double
 	{
-		Geo.Shape = Shape;
-		TestNearlyEqual(TEXT("Shape factor 1.0 (Step 2 stub)"),
-			UExplosionMathLibrary::GetChargeShapeFactor(Geo, Dir), 1.0, 1e-12);
-	}
+		FChargeGeometry G; G.Shape = Shape; G.AspectRatio = Ar; G.AxisDirection = FVector(0, 0, 1);
+		return UExplosionMathLibrary::GetChargeShapeFactor(G, Dir);
+	};
+
+	// Sphere: exactly 1 in every direction.
+	TestNearlyEqual(TEXT("sphere side==1"),    F(EChargeShape::Sphere, 5.0, Side),    1.0, 1e-9);
+	TestNearlyEqual(TEXT("sphere axial==1"),   F(EChargeShape::Sphere, 5.0, Axial),   1.0, 1e-9);
+	TestNearlyEqual(TEXT("sphere oblique==1"), F(EChargeShape::Sphere, 5.0, Oblique), 1.0, 1e-9);
+
+	// Cylinder L/D=1 -> isotropic.
+	TestNearlyEqual(TEXT("cyl L/D=1 side~1"),  F(EChargeShape::Cylinder, 1.0, Side),  1.0, 1e-3);
+	TestNearlyEqual(TEXT("cyl L/D=1 axial~1"), F(EChargeShape::Cylinder, 1.0, Axial), 1.0, 1e-3);
+
+	// Cylinder rod L/D=3 -> side-on > 1 > axial; contrast in a sane band; oblique in between.
+	const double cs = F(EChargeShape::Cylinder, 3.0, Side);
+	const double ca = F(EChargeShape::Cylinder, 3.0, Axial);
+	const double cm = F(EChargeShape::Cylinder, 3.0, Oblique);
+	TestTrue(*FString::Printf(TEXT("cyl rod side>1>axial (%.3f, %.3f)"), cs, ca), cs > 1.0 && ca < 1.0);
+	TestTrue(*FString::Printf(TEXT("cyl rod side/axial in (1.5,4): %.3f"), cs / ca), cs / ca > 1.5 && cs / ca < 4.0);
+	TestTrue(TEXT("cyl rod oblique between axial and side"), cm > ca && cm < cs);
+
+	// Cylinder disc L/D=0.5 -> SIGN FLIP: axial strong.
+	const double ds = F(EChargeShape::Cylinder, 0.5, Side);
+	const double da = F(EChargeShape::Cylinder, 0.5, Axial);
+	TestTrue(*FString::Printf(TEXT("cyl disc axial>1>side (%.3f, %.3f)"), da, ds), da > 1.0 && ds < 1.0);
+
+	// Contrast grows with aspect ratio.
+	TestTrue(TEXT("cyl side grows with L/D"),
+		F(EChargeShape::Cylinder, 5.0, Side) > F(EChargeShape::Cylinder, 2.0, Side));
+
+	// Plate aspect=3 -> face-NORMAL (axial) > 1 > edge (side): OPPOSITE of the rod cylinder.
+	const double pn = F(EChargeShape::Plate, 3.0, Axial);
+	const double pe = F(EChargeShape::Plate, 3.0, Side);
+	TestTrue(*FString::Printf(TEXT("plate normal>1>edge (%.3f, %.3f)"), pn, pe), pn > 1.0 && pe < 1.0);
+
+	// Axisymmetry, azimuth invariance, positivity floor.
+	TestNearlyEqual(TEXT("cyl f(+Z)==f(-Z)"),
+		F(EChargeShape::Cylinder, 3.0, Axial), F(EChargeShape::Cylinder, 3.0, FVector(0, 0, -1)), 1e-9);
+	TestNearlyEqual(TEXT("cyl f(+X)==f(+Y) (azimuth)"),
+		F(EChargeShape::Cylinder, 3.0, Side), F(EChargeShape::Cylinder, 3.0, SideY), 1e-9);
+	TestTrue(TEXT("cyl extreme L/D axial > 0 (floor)"), F(EChargeShape::Cylinder, 20.0, Axial) > 0.0);
+
+	// Degenerate inputs -> isotropic 1.0.
+	FChargeGeometry GZeroAxis; GZeroAxis.Shape = EChargeShape::Cylinder; GZeroAxis.AspectRatio = 3.0;
+	GZeroAxis.AxisDirection = FVector::ZeroVector;
+	TestNearlyEqual(TEXT("zero axis -> 1"),
+		UExplosionMathLibrary::GetChargeShapeFactor(GZeroAxis, Side), 1.0, 1e-9);
+	FChargeGeometry GOk; GOk.Shape = EChargeShape::Cylinder; GOk.AspectRatio = 3.0; GOk.AxisDirection = FVector(0, 0, 1);
+	TestNearlyEqual(TEXT("zero receiver -> 1"),
+		UExplosionMathLibrary::GetChargeShapeFactor(GOk, FVector::ZeroVector), 1.0, 1e-9);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ChargeShapeFactor_EnergyConserved,
+	"RealisticExplosions.Math.Charge.ChargeShapeFactor_EnergyConserved", RX_TEST_FLAGS)
+bool FRX_ChargeShapeFactor_EnergyConserved::RunTest(const FString&)
+{
+	// The shape factor REDISTRIBUTES blast energy, never adds it: its average over the sphere must be
+	// ~1 (the P2 term has zero spherical mean). The factor is azimuthally symmetric, so averaging over
+	// u = cos(alpha) uniform in [-1,1] (uniform solid angle) is the full spherical average.
+	auto MeanOverSphere = [](EChargeShape Shape, double Ar) -> double
+	{
+		FChargeGeometry G; G.Shape = Shape; G.AspectRatio = Ar; G.AxisDirection = FVector(0, 0, 1);
+		const int32 N = 2001;
+		double Sum = 0.0;
+		for (int32 i = 0; i < N; ++i)
+		{
+			const double u = -1.0 + 2.0 * static_cast<double>(i) / static_cast<double>(N - 1);
+			const double s = FMath::Sqrt(FMath::Max(0.0, 1.0 - u * u));
+			Sum += UExplosionMathLibrary::GetChargeShapeFactor(G, FVector(s, 0.0, u));
+		}
+		return Sum / static_cast<double>(N);
+	};
+	const double Mc3 = MeanOverSphere(EChargeShape::Cylinder, 3.0);
+	const double Mc05 = MeanOverSphere(EChargeShape::Cylinder, 0.5);
+	const double Mp3 = MeanOverSphere(EChargeShape::Plate, 3.0);
+	TestTrue(*FString::Printf(TEXT("cyl L/D=3 spherical mean ~1: %.4f"), Mc3),  FMath::Abs(Mc3 - 1.0) <= 0.02);
+	TestTrue(*FString::Printf(TEXT("cyl L/D=0.5 spherical mean ~1: %.4f"), Mc05), FMath::Abs(Mc05 - 1.0) <= 0.02);
+	TestTrue(*FString::Printf(TEXT("plate aspect=3 spherical mean ~1: %.4f"), Mp3), FMath::Abs(Mp3 - 1.0) <= 0.02);
 	return true;
 }
 
@@ -748,40 +820,6 @@ bool FRX_ShockFront_DeceleratesWithDistance::RunTest(const FString&)
 	TestTrue(TEXT("front speed positive"), v1 > 0.0 && v2 > 0.0 && v3 > 0.0);
 	TestTrue(TEXT("decelerates with distance (v1>v2>v3)"), v1 > v2 && v2 > v3);
 	TestTrue(TEXT("front speed >= c0 weak-shock limit"), v3 >= c0_mps - 1.0);
-	return true;
-}
-
-// ===========================================================================
-// UBlastFieldNode_Friedlander (Step 6)
-// ===========================================================================
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FieldNode_NewEvaluationGraphProducesNative,
-	"RealisticExplosions.Field.FriedlanderNode_NewEvaluationGraph", RX_TEST_FLAGS)
-bool FRX_FieldNode_NewEvaluationGraphProducesNative::RunTest(const FString&)
-{
-	// Sanity check: configure the UObject field node, call NewEvaluationGraph, verify the native
-	// pointer is non-null and reports the correct field type (EField_FVector). The native node's
-	// physics formulas are implicitly covered by the Step 3 math library tests; this is just a
-	// wiring check that the UObject -> native bridge constructs and the type tag is correct.
-	UBlastFieldNode_Friedlander* Node = NewObject<UBlastFieldNode_Friedlander>();
-	Node->DetonationLocation     = FVector(0.0, 0.0, 100.0);
-	Node->SimTime_s              = 0.005;
-	Node->EffectiveCharge_kgTNT  = 1.0;
-	Node->BurstGeometry          = EBlastGeometry::FreeAir;
-	Node->VelocityGain           = 1.0e-4;
-
-	TArray<const UFieldNodeBase*> Nodes;
-	FFieldNodeBase* Native = Node->NewEvaluationGraph(Nodes);
-	TestNotNull(TEXT("NewEvaluationGraph returns non-null native node"), Native);
-	if (Native)
-	{
-		TestEqual(TEXT("Native node Type() == EField_FVector"),
-			static_cast<int32>(Native->Type()),
-			static_cast<int32>(FFieldNodeBase::EFieldType::EField_FVector));
-		// We own this pointer here -- in the dispatch path it's transferred to FFieldSystemCommand's
-		// TUniquePtr instead. Manual delete keeps the test hermetic.
-		delete Native;
-	}
 	return true;
 }
 

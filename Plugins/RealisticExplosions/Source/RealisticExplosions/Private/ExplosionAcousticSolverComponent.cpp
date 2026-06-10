@@ -222,6 +222,32 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
 	if (AActor* OwnerActor = GetOwner()) { IgnoreActors.Add(OwnerActor); }
 	if (ProbeActor) { IgnoreActors.Add(ProbeActor); }
 
+	// Also exclude SIMULATING physics bodies (the throwables). A body that blocks the WorldStatic
+	// channel (e.g. the PhysicsActor preset) would otherwise voxelize ITS OWN cell solid -> it would
+	// sit inside a wall and feel zero field (no throw, no damage). Only STATIC scene geometry should be
+	// solid; the things we push must stay air. (Same rationale as ignoring the probe marker above.)
+	if (UWorld* World = GetWorld())
+	{
+		const FBox Bounds = Solver.Grid.WorldBounds();
+		FCollisionObjectQueryParams DynParams;
+		DynParams.AddObjectTypesToQuery(ECC_PhysicsBody);
+		DynParams.AddObjectTypesToQuery(ECC_WorldDynamic);
+		TArray<FOverlapResult> DynOverlaps;
+		World->OverlapMultiByObjectType(DynOverlaps, Bounds.GetCenter(), FQuat::Identity, DynParams,
+			FCollisionShape::MakeBox(Bounds.GetExtent()));
+		for (const FOverlapResult& R : DynOverlaps)
+		{
+			const UPrimitiveComponent* Prim = R.GetComponent();
+			if (Prim && Prim->IsSimulatingPhysics())
+			{
+				if (AActor* Body = R.GetActor())
+				{
+					IgnoreActors.AddUnique(Body);
+				}
+			}
+		}
+	}
+
 	const double VoxelT0 = FPlatformTime::Seconds();
 	UE::RealisticExplosions::Voxel::VoxelizeSceneIntoMask(GetWorld(), Solver.Grid, Solver.Solid,
 		ECC_WorldStatic, IgnoreActors);
@@ -286,11 +312,15 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	{
 		return;   // master switch off -> no voxelization / worker on this epicenter
 	}
-	if (!bVoxelized)
-	{
-		BuildAndVoxelize(Center);
-	}
-	StopSolverWorker();   // safety: never leak a prior worker
+	StopSolverWorker();   // stop + join any prior worker BEFORE re-initialising the solver below
+
+	// Re-voxelize on EVERY detonation. BuildAndVoxelize calls Solver.Init(), which resets StepCount=0
+	// and zeroes the fields -- WITHOUT this, a second/third blast reuses the first run's StepCount, the
+	// worker loop (StepCount*dt < MaxDuration) is already satisfied, and the FDTD never re-runs ->
+	// "integrated field impulse -> 0 body(ies)". Re-voxelizing also re-centres the grid on the current
+	// detonation point and re-excludes the (now-moved) simulating bodies at their current positions.
+	// ~tens of ms, fine for a one-shot detonation event.
+	BuildAndVoxelize(Center);
 
 	// Step 7 / 7b -- charge + damage params come from the epicenter's Profile (single source of truth);
 	// fall back to defaults if this component lives on a non-epicenter actor / no profile is set.

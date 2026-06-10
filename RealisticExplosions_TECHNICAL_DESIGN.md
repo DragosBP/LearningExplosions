@@ -1,15 +1,17 @@
 # RealisticExplosions -- Technical Design Document
 
-ASCII-only. Last updated 2026-06-10 (Phase 3, through Step 9b -- voxel acoustic hybrid solver:
-grid, FDTD core, boundaries, hybrid source coupling, scene voxelization, real-time async run,
-geometry-aware forces + damage, the confined/bunker showcase with emergent secondary shock +
-doorway diffraction, and the worker-side fine-resolution reverberation probe. Also includes the
-Phase-2D Path-B fix: rigid-body throw converted from a frame-rate-dependent per-tick force to two
-frame-rate-independent arrival impulses), plus Step 9 (cell-budget perf cap + voxelization timing +
-rigid ground plane), Step 9b (absorbing outer boundary + AnalyzeReverberation same-sign tightening),
-and the Phase-2D acoustic-field momentum-flux impulse for in-grid bodies. NOTE: the roadmap is now
-SEVEN phases -- VFX moved to a new Phase 6 and showcase levels to a new Phase 7 (see section 8). Source
-links are given inline in each part that uses them;
+ASCII-only. Last updated 2026-06-10 (Phase 3 COMPLETE through Step 9b + Phase 4 Steps 1-2). Phase 3:
+voxel acoustic hybrid solver -- grid, FDTD core, boundaries, hybrid source coupling, scene voxelization,
+real-time async run, geometry-aware forces + damage, confined/bunker showcase (emergent secondary shock
++ doorway diffraction), worker-side reverberation probe, Step 9 (cell-budget perf cap + voxelization
+timing + rigid ground plane), Step 9b (absorbing outer boundary + AnalyzeReverberation same-sign
+tightening), and the acoustic-field momentum-flux impulse for in-grid bodies. Phase 4: Step 1 DIRECTIONAL
+CHARGE SHAPES (GetChargeShapeFactor, P2 multipole) + Step 2 SETTINGS CENTRALIZATION (one epicenter Blast
+Duration drives both solvers; categorized panels). MAJOR ARCHITECTURE CHANGE: the THROW is now
+IMPULSE-BASED EVERYWHERE and frame-rate-independent -- the old Path A (per-tick Chaos Field_LinearForce +
+the UBlastFieldNode_Friedlander class) was RETIRED; throwable bodies are excluded from voxelization; the
+solver re-inits each detonation. NOTE: the roadmap is now SEVEN phases -- VFX moved to a new Phase 6 and
+showcase levels to a new Phase 7 (see section 8). Source links are given inline in each part that uses them;
 the full citation list with links is section 11.
 
 PRIMARY GOAL: a real-time explosion system/simulation for Unreal Engine 5.7 that is as
@@ -37,7 +39,7 @@ in isolation and reused independently of any scene:
      headless-testable and runnable on a worker thread. (See sections 3.3 and 4 AD-15..AD-18.)
 
   LAYER 2 -- Per-explosion solver (stateful, ticking)
-     UExplosionSolverComponent : UFieldSystemComponent   (analytical free-field paths A/A2/B)
+     UExplosionSolverComponent : UFieldSystemComponent   (analytical free-field paths A2 + B; Path A retired)
      UExplosionAcousticSolverComponent : UActorComponent  (Phase 3 -- owns the voxel grid + FDTD
        worker; voxelizes the scene, runs the solver async, drives geometry-aware forces + damage)
      Both sit on AExplosionEpicenter. Each holds one detonation's live state and drives its consumers
@@ -63,12 +65,16 @@ Data flow for a single detonation:
           - integrate shock front: R += ShockVelocity(Pso(Z(R))) * dt
           - publish MPC_BlastGlobals (ShockRadius_cm, Intensity, Origin_World) for materials
           - push Niagara User params (Radius_cm, Intensity, SimTime_norm, DebugMode, ...)
-          - Path A   : dispatch Friedlander Field_LinearForce (Chaos field)
           - Path A2  : per-GC, when SimTime >= ArrivalTime(R), CrumbleActiveClusters()
                        + AddRadialImpulse() to launch the freed chunks
           - Path B   : overlap query -> at each body's wave arrival, ONE outward AddImpulse(i+(Z)),
-                       then a smaller inward (suction) AddImpulse at arrival+T+ on plain rigid bodies
-                       (two frame-rate-independent impulses; in-grid bodies defer to the voxel field)
+                       then a smaller inward (suction) AddImpulse at arrival+T+ on plain rigid bodies,
+                       both scaled by the directional charge-shape factor (Phase 4). Two frame-rate-
+                       independent impulses; in-grid bodies defer to the voxel field.
+          - (Path A -- a per-tick Friedlander Chaos Field_LinearForce -- was RETIRED in Phase 4: a force
+                       field integrates as force*dt and under-sampled the ms-scale spike at coarse frame
+                       rates -> frame-rate-dependent throw. The analytical formulas are unchanged; throw
+                       is now impulse-based everywhere -- Path A2 + Path B + the acoustic momentum flux.)
           - debug draws (shock sphere, ground circle, per-chunk force lines) if enabled
           - at SimTime_s >= MaxBlastDuration_s: deactivate held Niagara, stop ticking
 
@@ -96,6 +102,13 @@ Functionalities IMPLEMENTED so far:
     a doorway -- effects the free-field model cannot. Measured at a probe (a placeable Probe Actor
     marker) recorded at the FDTD timestep on the worker thread (Step 8b) and reported as direct +
     secondary peak with the reverberation delay.
+  - PHASE 4 (Step 1) DIRECTIONAL CHARGE SHAPES: a cylinder throws more blast side-on, a plate along its
+    face normal, via an energy-conserving P2-multipole shape factor (GetChargeShapeFactor) that scales
+    the Path-B throw. (Step 2) SETTINGS CENTRALIZATION: one Blast Duration on the epicenter drives both
+    solvers (no desync); each component's knobs grouped into Grid/Field/Run/Debug + Tuning/Debug.
+  - THROW IS NOW IMPULSE-BASED EVERYWHERE (frame-rate-independent): Path A's per-tick Chaos
+    Field_LinearForce was retired; throwable physics bodies are excluded from voxelization (they no
+    longer self-voxelize into walls); the solver re-inits each detonation (repeat blasts re-run).
 
 Functionalities PLANNED:
   - Phase 3 remaining: none in core -- Steps 9 (3D scale-up + perf cap + ground reflection) and 9b
@@ -103,7 +116,8 @@ Functionalities PLANNED:
     visualization moved to Phase 6.
   - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; (scorch decals etc.
     moved to Phase 6).
-  - UMG parameter inspector, runtime subsystem, editor module, directional charge shapes (Phase 4).
+  - Phase 4 remaining (Steps 1-2 DONE): UDeveloperSettings project defaults, runtime subsystem, UMG
+    parameter inspector, perf monitor, editor module, sandbox level.
   - GPU voxel solver + hybrid-seam scale-up, LOD, multi-blast, networking (Phase 5).
   - VFX & presentation: pressure-field visualization, shrapnel (NS_Shrapnel), scorch/blast decals,
     post-process distortion, audio + camera shake (Phase 6).
@@ -127,7 +141,9 @@ Plugin root: Plugins/RealisticExplosions/
       ExplosionEpicenter.h                -- placeable detonation actor (Layer 3)
       ExplosionDamageTypes.h              -- UExplosionThermal/BlastDamageType (Step 8)
       RealisticExplosions.h               -- module interface
-      Field/BlastFieldNode_Friedlander.h  -- Chaos field node UObject (Path A)
+      (Field/BlastFieldNode_Friedlander.h -- REMOVED in Phase 4: was the Chaos field node UObject for the
+                                             retired Path A; its native graph wrapped UExplosionMathLibrary
+                                             ::FriedlanderPressure, which remains.)
       Voxel/ExplosionVoxelGrid.h          -- Phase 3 Step 1: FExplosionVoxelGrid (grid + indexing)
       Voxel/AcousticFDTDSolver.h          -- Phase 3 Steps 2-4: FAcousticFDTDSolver (staggered FDTD)
       Voxel/VoxelizeScene.h               -- Phase 3 Step 5: scene -> solid mask
@@ -143,7 +159,7 @@ Plugin root: Plugins/RealisticExplosions/
       ExplosionEpicenter.cpp              -- detonate + burst-geometry detection
       ExplosionDamageTypes.cpp            -- damage-type bodies
       RealisticExplosions.cpp             -- IMPLEMENT_MODULE
-      Field/BlastFieldNode_Friedlander.cpp-- native FFieldNode<FVector> (physics thread)
+      (Field/BlastFieldNode_Friedlander.cpp -- REMOVED in Phase 4 with the retired Path A.)
       Voxel/{ExplosionVoxelGrid,AcousticFDTDSolver,VoxelizeScene,BlastFDTDDriver,FieldSampling}.cpp
       Tests/ExplosionMathLibraryTests.cpp -- 65 automation tests
   Content/
@@ -206,7 +222,7 @@ Key scaling variable used by almost every formula:
 
 (C) SCALED DISTANCE (Hopkinson-Cranz)
     Z = R / W^(1/3)
-    Used: everywhere -- shock-front integration, crumble timing, waveform, field node, impulse.
+    Used: everywhere -- shock-front integration, crumble timing, waveform, impulse, the acoustic source.
 
 (D) SHOCK-FRONT VELOCITY (Rankine-Hugoniot, moving normal shock)
     Us = c0 * sqrt( 1 + ((gamma+1)/(2*gamma)) * (Pso / P0) )
@@ -217,28 +233,28 @@ Key scaling variable used by almost every formula:
 
 (E) ARRIVAL TIME
     Ta = R / Us(Pso)
-    Used: GC crumble timing (Path A2), Path B temporal waveform, field node gating, radial impulse.
+    Used: GC crumble timing (Path A2), Path B temporal waveform, radial impulse, the acoustic source.
 
 (F) PEAK SIDE-ON OVERPRESSURE (Kinney-Graham)
     Pso(Z) = P0 * 808 * (1 + (Z/4.5)^2)
              / [ sqrt(1+(Z/0.048)^2) * sqrt(1+(Z/0.32)^2) * sqrt(1+(Z/1.35)^2) ]
     Source: Kinney & Graham (1985) "Explosive Shocks in Air" 2nd ed.; quoted in Kavicky (2020) Eq. 2.
     Used: the central pressure quantity -- shock-front intensity, crumble timing, waveform peak,
-    field node, radial impulse strength, debug intensity.
+    radial impulse strength, overpressure damage, the acoustic source, debug intensity.
 
 (G) POSITIVE-PHASE DURATION
     t+/W^(1/3) [ms/kg^(1/3)] = 980*(1+(Z/0.54)^10)
         / [ (1+(Z/0.02)^3) * (1+(Z/0.74)^6) * sqrt(1+(Z/6.9)^2) ]
     T+ = (above) * W^(1/3) * 1e-3   [s]
     Source: Zhou-Wang-Li (2019); matches Kinney-Graham tabulation within ~1%.
-    Used: waveform, field node, positive impulse.
+    Used: waveform, positive impulse, the acoustic source.
 
 (H) DECAY COEFFICIENT b(Z, Geometry, Target)  (waveform sharpness)
     b = 10^( C0 + C1*U + C2*U^2 + ... )   with   U = K0 + K1*log10(Z)
     Four coefficient sets (Geometry in {FreeAir spherical, Surface hemispherical} x
     Target in {Incident, Reflected}); region split at Z = 2.0 (spherical) / 2.5 (hemispherical).
     Source: Karlos, Solomos & Larcher (2016), IJPS 7(3), Tables 1 and 2.
-    Used: Friedlander positive lobe (waveform + field node + impulse). FORCES USE INCIDENT (the
+    Used: Friedlander positive lobe (waveform + impulse + the acoustic FDTD source). FORCES USE INCIDENT (the
     wave acts on free-flying chunks, not a reflecting surface), which also avoids the known
     R1-Reflected numerical instability (see section 9).
 
@@ -279,7 +295,7 @@ Key scaling variable used by almost every formula:
 (N) MODIFIED FRIEDLANDER (positive lobe)
     P(t) = Pso * (1 - tau) * exp(-b * tau),   tau = t/T+,   0 outside [0, T+]
     Source: Karlos 2016 Eq. 1.
-    Used: Path B temporal waveform (positive), Friedlander field node (Path A).
+    Used: Path B temporal waveform (positive); the acoustic FDTD source injection.
 
 (O) CUBIC NEGATIVE PHASE (default suction model)
     P(s) = -|p_r,min| * 6.75 * s * (1-s)^2,   s = t/T-,   peaks -|p_r,min| at s = 1/3
@@ -300,9 +316,22 @@ Key scaling variable used by almost every formula:
     Used: NS_Fireball size; the shock front starts detached at Rf (not a singular point);
     thermal-damage inner radius (Step 8, planned).
 
-(R) CHARGE SHAPE FACTOR (stub = 1.0)
-    Returns 1.0 (spherical-equivalent) today. Phase 4 will add Held (1983) cylinder directional
-    fit, plate aspect-ratio factor, and shaped-charge jet split.
+(R) CHARGE SHAPE FACTOR -- directional blast (Phase 4 Step 1; GetChargeShapeFactor)
+    f(dir) = 1 + Q * (sin^2(phi) - 2/3)      phi = angle(AxisDirection, receiver dir)
+    A leading axisymmetric multipole: monopole (1) + quadrupole (P2). (sin^2 - 2/3) = -(2/3) P2(cos phi)
+    has zero spherical mean, so <f> = 1 EXACTLY -> the shape REDISTRIBUTES blast energy, never adds it.
+      Sphere / Shaped: f = 1 (Sphere exact; Shaped's focused jet deferred to Phase 5).
+      Cylinder: Q = clamp(GMAX_CYL*(1 - 1/AspectRatio), -GMAX_CYL, GMAX_CYL); AspectRatio = L/D,
+                GMAX_CYL = 0.9. L/D>1 (rod) -> Q>0 SIDE-on strong; L/D<1 (disc) -> Q<0 AXIAL strong (the
+                literature sign flip); L/D=1 -> isotropic. Side/axial ~2x at L/D=3.
+      Plate:    Q = -clamp(GMAX_PLATE*(1 - 1/max(AspectRatio,1)), 0, GMAX_PLATE); GMAX_PLATE = 1.2 ->
+                face-NORMAL (axial) lobe, up to ~3x normal/edge.
+    Floored at 0.05; degenerate axis/receiver -> 1.0. LongestDimension_m is near-field only (unused here).
+    Used: scales the Path-B throw impulses (i+ and the suction) per body direction. NOT YET applied to GC
+    throw / overpressure damage / the acoustic source (Step-1 follow-ups). Sources: Held (1983); Knock &
+    Davies (2015); "Blast loads ... cylindrical shells ... orientations," Sci. Reports 13 (2023, the
+    L/D<1 flip + ~2x contrast); Zhao et al. (2021); UFC 3-340-02 (plate broadside/edge). Tests:
+    ChargeShapeFactor_Directional + ChargeShapeFactor_EnergyConserved.
 
 --------------------------------------------------------------------------------
 3.2 How the formulas chain into the live simulation
@@ -311,9 +340,9 @@ Key scaling variable used by almost every formula:
   Per distance:  Z = R/W^(1/3) -> Pso(Z), T+(Z,W), b(Z), Ta(R,Pso)
   Shock front:   R(t+dt) = R(t) + Us(Pso(Z(R))) * dt           (decelerating front)
   Wave at body:  tau = SimTime - Ta;  P_signed = Friedlander(positive) then Cubic/Teich(negative)
-  Rigid body:    at Ta -> outward AddImpulse(i+(Z)*VelocityGain); at Ta+T+ -> inward AddImpulse
-                 (0.4*i+(Z)*VelocityGain, the "implosion") -- two one-shot, frame-rate-independent
-                 kicks (Path B; see 3.2b)
+  Rigid body:    at Ta -> outward AddImpulse(i+(Z)*VelocityGain*ShapeF); at Ta+T+ -> inward AddImpulse
+                 (0.4*i+(Z)*VelocityGain*ShapeF, the "implosion") -- two one-shot, frame-rate-independent
+                 kicks (Path B; see 3.2b). ShapeF = GetChargeShapeFactor(Geometry, Dir) (3.1 R).
   GC fragment:   at SimTime >= Ta -> Crumble + radial impulse, Strength = i+(Z) * VelocityGain
   Fireball/dust: Rf(W) sizes the fireball; Intensity = clamp(Pso_front / P0, 0..1) drives VFX
 
@@ -443,15 +472,15 @@ AD-1  PLUGIN FORM FACTOR, not project-internal code.
 
 AD-2  HYBRID ANALYTICAL + VOXEL design (voxel is Phase 3).
       Closed-form Kinney-Graham/Friedlander curves give validated free-field behaviour cheaply in
-      real time; a CPU voxel acoustic finite-difference solver (Phase 3) will add diffraction /
+      real time; a CPU voxel acoustic finite-difference solver (Phase 3, DONE) ADDS diffraction /
       reflection / channelling for CONFINED scenes (bunker) that closed-form cannot capture. The
-      design deliberately omits analytical secondary-shock injection because the voxel solver will
-      reproduce rebound naturally (documented design note in ExplosionMathLibrary.cpp).
+      design deliberately omits analytical secondary-shock injection because the voxel solver
+      reproduces rebound naturally (documented design note in ExplosionMathLibrary.cpp).
 
 AD-3  STATELESS PURE MATH LIBRARY separated from the stateful solver.
       UExplosionMathLibrary is BlueprintThreadSafe, side-effect-free, double precision. This lets
-      the physics be unit-tested deterministically (65 tests) AND called from the physics thread
-      (the native field node) without marshalling. The solver holds all mutable state.
+      the physics be unit-tested deterministically (71 tests) AND called off the game thread (the FDTD
+      worker, Path B, the acoustic source) without marshalling. The solver holds all mutable state.
 
 AD-4  CHAOS BREAK VIA CrumbleActiveClusters TIMED BY ARRIVAL TIME -- NOT a strain field.
       UE 5.7 Linux Chaos's Field_ExternalClusterStrain dispatch was empirically verified to
@@ -460,15 +489,16 @@ AD-4  CHAOS BREAK VIA CrumbleActiveClusters TIMED BY ARRIVAL TIME -- NOT a strai
       SimTime >= ArrivalTime(R) so the structure breaks WHEN the analytical wave reaches it. The
       entire dead strain-field path (UBlastFieldNode_Strain, profile StrainGain) was removed.
 
-AD-5  THREE FORCE/BREAK PATHS, separated by target type.
-      Path A  (Friedlander Field_LinearForce) -- the architecturally-correct Chaos field; drives
-              particles via a per-sample Pso(R,t) vector field.
-      Path A2 (Crumble + AddRadialImpulse)    -- the LIVE Geometry-Collection path: break at Ta,
-              then a radial blast impulse launches the freed chunks (engine-native, reliable).
-      Path B  (overlap + AddImpulse)          -- plain rigid bodies (UStaticMeshComponent with
-              Simulate Physics): TWO one-shot arrival impulses (outward i+ at Ta, inward suction at
-              Ta+T+) -- frame-rate-independent (Phase-2D fix, AD-20). GCs are skipped here (Path A2
-              owns them) and so are bodies inside the voxel grid (the acoustic field owns them).
+AD-5  FORCE/BREAK PATHS, separated by target type (Path A RETIRED -- see AD-8).
+      Path A2 (Crumble + AddRadialImpulse)    -- the Geometry-Collection path: break at Ta, then a
+              radial blast impulse launches the freed chunks (engine-native, reliable).
+      Path B  (overlap + AddImpulse)          -- plain rigid bodies (Simulate Physics): TWO one-shot
+              arrival impulses (outward i+ at Ta, inward suction at Ta+T+), each scaled by the
+              directional charge-shape factor (AD-23) -- frame-rate-independent (AD-20). GCs are skipped
+              here (Path A2 owns them) and so are bodies inside the voxel grid (the acoustic momentum-
+              flux impulse owns them).
+      (Path A was a per-tick Friedlander Chaos Field_LinearForce driving particles via a per-sample
+      Pso(R,t) vector field -- RETIRED in Phase 4; see AD-8.)
 
 AD-6  FRAGMENT THROW VIA RADIAL IMPULSE, scaled by the analytical positive impulse.
       UGeometryCollectionComponent::AddRadialImpulse(Origin, _, Strength, RIF_Constant, /*velChange*/false)
@@ -484,11 +514,17 @@ AD-7  NIAGARA DRIVEN BY PER-TICK USER PARAMS on held components -- NOT by readin
       User params (Radius_cm, Intensity, SimTime_norm, DebugMode, ...) every tick. The MPC remains
       the source of truth for MATERIALS (which CAN read it), e.g. the shock-shell refraction.
 
-AD-8  PERSISTENT FIELD-NODE UOBJECT reused across ticks.
-      UBlastFieldNode_Friedlander is allocated once and its UPROPERTYs updated in place each tick;
-      NewEvaluationGraph() heap-allocates a fresh native FFieldNode<FVector> that the transient
-      FFieldSystemCommand owns. Avoids per-tick UObject churn / GC pressure. Mirrors the engine's
-      own URadialVector usage.
+AD-8  PATH A (per-tick Chaos Field_LinearForce) RETIRED in Phase 4.
+      The Friedlander field node (UBlastFieldNode_Friedlander, deleted) dispatched a per-tick
+      Field_LinearForce. The physics solver integrates a force field as force*dt, so the sharp ms-scale
+      Friedlander spike was UNDER-SAMPLED at coarse frame rates -> the throw only worked in slow motion
+      (frame-rate-dependent). A Field_LinearForce also hits ALL physics bodies, double-pushing rigid
+      bodies. RETIRED: throw is now impulse-based everywhere (Path A2 GC radial impulse + Path B arrival
+      impulses + the acoustic momentum-flux impulse) -- frame-rate-independent. The analytical formulas
+      are UNCHANGED (they still feed the impulse paths + the acoustic source); only the per-tick force
+      DELIVERY was removed -- Path B IS the same Friedlander physics, integrated (i+ = the positive-phase
+      impulse, a measured/calibrated quantity). Same bug class as AD-20 and the acoustic momentum flux.
+      (The solver still inherits UFieldSystemComponent, but no longer dispatches any field command.)
 
 AD-9  INCIDENT WAVE FOR FORCES (reflected reserved for damage).
       Forces act on free-flying chunks, so the incident (side-on) decay coefficient is correct
@@ -504,7 +540,7 @@ AD-11 DEBUG-FIRST, NIAGARA-INDEPENDENT verification.
       A bDebugVisualization flag drives C++ DrawDebug primitives (shock-front ground circle,
       per-chunk force lines) that work with ALL Niagara removed, plus a DebugMode Niagara User
       param that switches the VFX to a loud debug appearance. Separate bDrawDebugBlastRadius gates
-      the red shock sphere + on-screen Path A/B counters. (A per-chunk DrawDebugString was tried
+      the red shock sphere + on-screen Path B / damage counters. (A per-chunk DrawDebugString was tried
       and reverted -- ~80 persistent text components per Geometry Collection crashed the editor.)
 
 AD-12 HEADLESS AUTOMATION TESTS AS THE PRIMARY REGRESSION GATE.
@@ -577,9 +613,41 @@ AD-21 RUNTIME PROBE VIA A PLACEABLE MARKER, RECORDED ON THE WORKER AT FDTD RESOL
 
 AD-22 SECONDARY-SHOCK DETECTION VIA REVERBERATION ANALYSIS (not a hard-coded echo).
       Rather than inject a synthetic secondary shock, the confined effect EMERGES from the FDTD
-      reflecting off voxelized walls; AnalyzeReverberation reads it back from a pressure time-series
-      (direct peak + largest post-dip peak). This keeps the secondary shock physically sourced and is
-      validated by the confined-vs-doorway headless tests (S9).
+      reflecting off voxelized walls; AnalyzeReverberation reads it back from a pressure time-series.
+      Step-9b tightening: the secondary is the largest later SAME-SIGN rebound AFTER the direct pulse
+      settles (a rigid reflection preserves polarity), so a lone free-field pulse's own opposite-sign
+      suction lobe is no longer mislabelled as a reflection. Validated by the confined-vs-doorway tests
+      (S9) + Field_ReverberationRejectsDirectRarefaction.
+
+AD-23 DIRECTIONAL CHARGE SHAPES via an ENERGY-CONSERVING P2 MULTIPOLE (Phase 4 Step 1).
+      f(dir) = 1 + Q*(sin^2 phi - 2/3) about the charge axis -- monopole (1) + leading quadrupole. The
+      P2 term has zero spherical mean, so the angular average is EXACTLY 1: the shape REDISTRIBUTES blast
+      energy, never adds it. Q (signed) comes from Shape + AspectRatio: cylinder side-on for L/D>1, axial
+      for L/D<1 (the literature sign flip); plate face-normal. Chosen over an ad-hoc curve because it is
+      the lowest-order anisotropic term of an axisymmetric source and is trivially energy-conserving
+      (the headline test). Applied to the Path-B throw; GC/damage/acoustic-source directionality parked.
+      Sources: Held 1983; Sci. Reports 13 (2023); UFC 3-340-02. (3.1 R.)
+
+AD-24 THROWABLE BODIES EXCLUDED FROM VOXELIZATION.
+      A simulating physics body that blocks WorldStatic (e.g. the PhysicsActor preset) would otherwise
+      voxelize ITS OWN cell solid -> it sits inside a wall and the field accumulation skips it (zero
+      force, zero damage). BuildAndVoxelize overlaps the grid for simulating bodies and adds them to the
+      voxelizer IgnoreActors list (same mechanism as ignoring the probe marker). Only STATIC scene
+      geometry stays solid; the things we throw stay air. (A body resting flush against a REAL wall cell
+      is the remaining edge case -> nearest-air-cell sampling fallback parked, section 9.)
+
+AD-25 SOLVER RE-INITIALISED EACH DETONATION (re-voxelize on every Detonate).
+      StartSolverWorker re-voxelizes every detonation, which calls Solver.Init() (StepCount=0, fields
+      zeroed). Without it a second blast reused the first run's StepCount, the worker loop
+      (StepCount*dt < MaxDuration) was already satisfied, and the FDTD never re-ran ("integrated field
+      impulse -> 0 body(ies)"). Re-voxelizing also re-centres the grid on the current detonation point
+      and re-excludes the (now-moved) bodies. The old worker is stopped+joined BEFORE the re-init.
+
+AD-26 SINGLE BLAST-DURATION ON THE EPICENTER drives both solvers (Phase 4 Step 2).
+      AExplosionEpicenter::BlastDuration_s is pushed to Solver->MaxBlastDuration_s and
+      AcousticSolver->BlastDuration_s at Detonate, so the analytical dispatch window and the acoustic
+      FDTD run can't desync. The per-component values remain as documented standalone (bRunOnBeginPlay)
+      fallbacks under an "Advanced" category.
 
 
 # 5. UNREAL ENGINE TOOLS / FUNCTIONALITIES USED (and where)
@@ -594,11 +662,12 @@ CHAOS GEOMETRY COLLECTIONS (module GeometryCollectionEngine)
     is (0,0,0) for CrumbleActiveClusters-driven breaks; BreakEvent.Mass/Location are valid.
 
 CHAOS FIELD SYSTEM (modules Chaos, ChaosCore, ChaosSolverEngine, FieldSystemEngine)
-  - UExplosionSolverComponent inherits UFieldSystemComponent to reach protected DispatchFieldCommand.
-  - FFieldNode<FVector> native node (FBlastFieldGraph_Friedlander) -- per-sample Pso(R,t) on the
-    physics thread (Path A). UFieldNodeVector UObject carrier (UBlastFieldNode_Friedlander).
-  - EFieldPhysicsType::Field_LinearForce + FFieldSystemCommand -- dispatch (Path A).
+  - UExplosionSolverComponent still INHERITS UFieldSystemComponent (the base class), but as of Phase 4
+    it dispatches NO field command -- Path A (the per-tick FFieldNode<FVector> / Field_LinearForce via
+    UBlastFieldNode_Friedlander) was RETIRED (AD-8) and the node class deleted. Throw is impulse-based.
   - AVOIDED: Field_ExternalClusterStrain (documented dead end, AD-4).
+  - FieldSystemEngine stays in Build.cs only for the UFieldSystemComponent base class (vestigial; could
+    be dropped if the solver is reparented to UActorComponent -- not done, out of scope).
 
 NIAGARA (module Niagara)
   - UNiagaraFunctionLibrary::SpawnSystemAtLocation -- spawns held (bAutoDestroy=false) shockwave +
@@ -632,7 +701,7 @@ GAMEPLAY / ENGINE PRIMITIVES (modules Engine, PhysicsCore)
     bodies/actors (Path B + Step-8 damage coordination, AD-17).
   - DrawDebugHelpers: DrawDebugSphere, DrawDebugCircle, DrawDebugLine, DrawDebugBox (debug viz, incl.
     the voxel-solid surface + the live pressure slice).
-  - GEngine->AddOnScreenDebugMessage -- on-screen Path A/B/break diagnostics.
+  - GEngine->AddOnScreenDebugMessage -- on-screen Path B / crumble / damage / acoustic diagnostics.
 
 THREADING + VOXEL (Phase 3; modules Core/CoreUObject/Engine -- no new deps)
   - FRunnable + FRunnableThread::Create -- the async FDTD worker (FAcousticFDTDWorker), aborted+joined
@@ -649,7 +718,7 @@ THREADING + VOXEL (Phase 3; modules Core/CoreUObject/Engine -- no new deps)
 BLUEPRINT / EDITOR
   - UBlueprintFunctionLibrary (UExplosionMathLibrary) -- all formulas BlueprintPure + thread-safe.
   - Level Blueprint (L_TestPillar) -- F key calls AExplosionEpicenter.Detonate().
-  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 65 tests.
+  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 71 tests.
 
 BUILD / TOOLCHAIN
   - Terminal Build.sh (editor closed) for any structural change (new UCLASS/UPROPERTY/UFUNCTION/
@@ -702,9 +771,10 @@ PARAMETERS and what each one DOES (and where it enters the physics):
     - Used ONLY when ExplosiveType == Custom; replaces the table RE. Ignored otherwise.
 
   Geometry (FChargeGeometry: Shape, LongestDimension_m, AspectRatio, AxisDirection)
-    - Records the charge's physical shape. TODAY only Sphere is fully modeled (shape factor = 1.0).
-      Phase 4 will use these fields for directional blast (cylinder/plate/shaped). No effect yet
-      beyond being passed through.
+    - The charge's physical shape, now LIVE (Phase 4 Step 1): Cylinder (side-on for L/D>1, axial for
+      L/D<1) and Plate (face-normal) produce a directional Path-B throw via GetChargeShapeFactor
+      (3.1 R); Sphere = isotropic; Shaped still falls back to 1.0 (Phase 5). AxisDirection sets the
+      lobe orientation, AspectRatio its strength; LongestDimension_m is recorded but unused (near-field).
 
   NegativePhaseModel (EBlastNegativePhaseModel: Cubic / ExtendedFriedlanderTeich)
     - Chooses the suction-phase reconstruction in the ComputePathBWaveformPressure helper.
@@ -756,8 +826,9 @@ Solver" -- full consolidation into one inspector is Phase 4.
 
 Seven phases total. Phase 1 = analytical MVP [COMPLETE]; Phase 2 = Niagara + heat + realism, Steps
 1-12 [COMPLETE] (+ Phase 2D backlog, incl. the Path-B impulse fix [DONE]); Phase 3 = voxel acoustic
-hybrid [IN PROGRESS, through Step 9b]; Phase 4 = tooling/interactivity; Phase 5 = advanced physics &
-perf; Phase 6 = VFX & presentation; Phase 7 = showcase & comparison levels.
+hybrid [COMPLETE, through Step 9b]; Phase 4 = tooling/interactivity + directional charge shapes [Steps
+1-2 DONE]; Phase 5 = advanced physics & perf; Phase 6 = VFX & presentation; Phase 7 = showcase &
+comparison levels.
 
 --------------------------------------------------------------------------------
 PHASE 1 -- MVP analytical solver + fractured-pillar showcase  [COMPLETE]
@@ -769,6 +840,7 @@ PHASE 1 -- MVP analytical solver + fractured-pillar showcase  [COMPLETE]
   5.  UExplosionSolverComponent (Chaos field dispatch) + AExplosionEpicenter actor (HOB detection);
       added the Chaos / Field module deps.
   6.  UBlastFieldNode_Friedlander -- the persistent UObject + native FFieldNode<FVector> (Path A).
+      [RETIRED in Phase 4 -- Path A removed + node class deleted; throw is now impulse-based, see AD-8.]
   7.  Geometry Collection break-event wiring (GeometryCollectionEngine dep; SetNotifyBreaks +
       OnChaosBreakEvent); first strain-field break attempt.
   8.  Pillar showcase + calibration. KEY FINDING (Step 8c): Field_ExternalClusterStrain dispatch is
@@ -846,7 +918,7 @@ PHASE 2D -- Deferred / High-Risk / Final-Cleanup Backlog   [BACKLOG]
   post-process distortion volume.
 
 --------------------------------------------------------------------------------
-PHASE 3 -- Voxel acoustic hybrid solver + confined/bunker scene   [IN PROGRESS]
+PHASE 3 -- Voxel acoustic hybrid solver + confined/bunker scene   [COMPLETE]
 --------------------------------------------------------------------------------
 A CPU staggered-grid linear-acoustic FDTD that voxelizes the scene and propagates the analytical wave
 through it for diffraction / reflection / shielding. Full per-step plan + per-step source links live in
@@ -892,13 +964,27 @@ Test count progression (Phase 3): 48 (end Phase 2) -> 50 (grid) -> 53 (FDTD core
   -> 63 (Step 8: secondary shock + doorway) -> 64 (Step 8b: fine probe) -> 65 (Phase-2D Path-B impulse fix)
   -> 66 (colour-map slice draw) -> 67 (Phase-2D acoustic momentum-flux impulse) -> 69 (Step 9: 3D
   symmetry + ground-plane reflect) -> 70 (Step 9b: open-boundary drain) -> 71 (Step 9b: reverberation
-  same-sign rejection). CURRENT TOTAL: 71.
+  same-sign rejection) = 71 at end of Phase 3.
+Test count progression (Phase 4): 71 -> 72 (Step 1: the GetChargeShapeFactor 1.0-stub test replaced by
+  ChargeShapeFactor_Directional + _EnergyConserved) -> 71 (Path A retired: removed the
+  FriedlanderNode_NewEvaluationGraph wiring test). Step 2 (settings) and the throw bug-fixes
+  (voxelizer-ignore-bodies, re-detonation reset) are config / world-glue -> no test delta. CURRENT TOTAL: 71.
 
 --------------------------------------------------------------------------------
-PHASE 4 -- Tooling + interactivity   [PLANNED, names only]
+PHASE 4 -- Tooling + interactivity + directional charge shapes   [Steps 1-2 DONE]
 --------------------------------------------------------------------------------
-  UMG parameter inspector, runtime explosion subsystem, dedicated editor module, directional
-  charge-shape models (cylinder/plate/shaped).
+  Step 1 DIRECTIONAL CHARGE SHAPES [DONE]: GetChargeShapeFactor (energy-conserving P2 multipole --
+        cylinder side-on for L/D>1 / axial for L/D<1, plate face-normal) scales the Path-B throw
+        (3.1 R; AD-23). Tests ChargeShapeFactor_Directional + _EnergyConserved.
+  Step 2 SETTINGS CENTRALIZATION [DONE]: one BlastDuration on the epicenter drives BOTH solvers (no
+        desync; AD-26); each component's UPROPERTYs grouped into Grid/Field/Run/Debug (acoustic) +
+        Tuning/Debug (solver) sub-categories.
+  THROW BUG-FIX BATCH [DONE] (frame-rate-independent throw; done alongside Step 1):
+        - Path A (per-tick Chaos Field_LinearForce) RETIRED + FriedlanderNode class deleted (AD-8).
+        - Voxelizer excludes SIMULATING physics bodies so throwables don't self-voxelize into walls (AD-24).
+        - Solver re-inits / re-voxelizes each detonation so repeat blasts re-run the FDTD (AD-25).
+  Remaining [PLANNED]: Step 3 UDeveloperSettings (project defaults), Step 4 lab subsystem, Step 5 runtime
+        UMG parameter inspector, Step 6 perf monitor, Step 7 editor module, Step 8 sandbox level.
 
 --------------------------------------------------------------------------------
 PHASE 5 -- Advanced physics & perf   [PLANNED, names only]
@@ -952,7 +1038,26 @@ PHASE 7 -- Showcase & comparison levels   [PLANNED, names only]
     FIXED too: the worker integrates a per-cell MOMENTUM-FLUX impulse integral(p*v)/c at FDTD
     resolution and ApplyFieldImpulses applies it once at blast end -- frame-rate-independent.
     (integral(-grad p) dt would cancel to ~0 once a linear pulse fully passes; the momentum flux is
-    strictly outward and geometry-aware. Test FRX_FDTD_FieldImpulseOutward.)
+    strictly outward and geometry-aware. Test FRX_FDTD_FieldImpulseOutward.) Phase 4 then removed the
+    LAST per-tick force -- Path A (the Friedlander Chaos Field_LinearForce, AD-8) -- so throw is now
+    impulse-based EVERYWHERE.
+
+  - THROWABLE BODIES SELF-VOXELIZED INTO WALLS (FIXED, AD-24): a simulating physics body that blocks the
+    WorldStatic channel voxelized its OWN cell solid -> it sat inside a wall and the field skipped it
+    (zero throw + zero damage at any gain). FIXED -- BuildAndVoxelize excludes simulating bodies from the
+    solid mask. PARKED edge case: a body resting flush against a REAL wall/floor cell still samples that
+    solid cell (zero) -> a nearest-air-cell sampling fallback is the planned follow-up.
+
+  - IN-GRID THROW IS DELIVERED AT BLAST END, not at wave arrival: an in-grid body gets ONE momentum-flux
+    impulse when the FDTD worker finishes the full BlastDuration, so there is a perceptible delay (worker
+    wall-time ~1-2 s for a 40^3 grid). Out-of-grid bodies (Path B) get their kick at arrival
+    (near-instant). Lower BlastDuration / grid size to shorten it; a streaming per-arrival in-grid impulse
+    is a possible future refinement.
+
+  - DIRECTIONAL CHARGE SHAPE applies ONLY to the Path-B throw (Phase 4 Step 1, AD-23): it does NOT yet
+    modulate GC fragment throw (AddRadialImpulse is non-directional -> needs per-chunk impulses),
+    overpressure DAMAGE, or the acoustic FDTD source; and Shaped (focused jet) falls back to isotropic.
+    Documented Step-1 follow-ups (Phase 4/5).
 
   - PATH-B SUCTION IS A FRACTION OF i+, NOT THE RAW i-: the only empirical negative impulse (Rigby)
     is reflected-hemispherical basis and ~8x the incident i+ at Z~1, which would suck bodies in hard.

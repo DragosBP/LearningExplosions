@@ -5,8 +5,6 @@
 
 #include "ExplosionMathLibrary.h"
 #include "ExplosionProfile.h"
-#include "Field/BlastFieldNode_Friedlander.h"   // Step 6 -- the proper Pso(R,t) field node
-#include "Field/FieldSystem.h"                  // FFieldSystemCommand, EFieldPhysicsType
 #include "DrawDebugHelpers.h"
 #include "Components/PrimitiveComponent.h"  // AddForce, IsSimulatingPhysics, GetComponentLocation
 #include "Engine/Engine.h"                  // GEngine (on-screen diagnostic messages)
@@ -49,15 +47,6 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	if (InGeometry == EBlastGeometry::Surface)
 	{
 		EffectiveCharge_kgTNT = UExplosionMathLibrary::GroundReflectedMass(EffectiveCharge_kgTNT, true);
-	}
-
-	// Lazy-allocate the persistent Friedlander UObject. We reuse this same instance for every
-	// subsequent Detonate; only its UPROPERTYs change per tick, and NewEvaluationGraph() heap-
-	// allocates a fresh native node owned by each transient FFieldSystemCommand. Pattern follows
-	// the engine's own URadialVector usage (FieldSystemObjects.cpp).
-	if (!FriedlanderNode)
-	{
-		FriedlanderNode = NewObject<UBlastFieldNode_Friedlander>(this);
 	}
 
 	// Step 7 -- bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
@@ -323,9 +312,14 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		}
 	}
 
-	DispatchFriedlanderField();         // Path A:  proper Pso(R, t) force; drives GCs at Step 8
+	// Path A (per-tick Chaos Field_LinearForce) RETIRED: the physics solver integrates a force field as
+	// force*dt, which under-samples the sharp ms-scale Friedlander spike at coarse frame rates ->
+	// frame-rate-dependent throw. Throw is now IMPULSE-based everywhere and frame-rate-independent:
+	// Path A2 (GC radial impulse) + Path B (arrival impulses) + the acoustic momentum-flux impulse.
+	// The analytical formulas (Pso/Friedlander/Karlos/i+) are unchanged -- they live in the math
+	// library and feed these impulse paths + the acoustic source.
 	DispatchStrainField();              // Path A2: scalar strain; breaks GC clusters as wave passes (Step 7)
-	DispatchDirectImpulseToOverlaps();  // Path B:  visible-motion fallback for plain rigid bodies (Step 5)
+	DispatchDirectImpulseToOverlaps();  // Path B:  arrival-impulse throw for plain rigid bodies (Step 5)
 
 	if (bDrawDebugBlastRadius)
 	{
@@ -580,42 +574,6 @@ bool UExplosionSolverComponent::IsCrumbleTriggered(double Distance_m, double Cha
 	return Pso >= FailureThreshold_Pa;
 }
 
-void UExplosionSolverComponent::DispatchFriedlanderField()
-{
-	if (!ActiveProfile || !FriedlanderNode)
-	{
-		return;
-	}
-
-	// Update the persistent UObject's UPROPERTYs in place (no allocation). Step 6 design pattern.
-	FriedlanderNode->DetonationLocation    = DetonationLocation;
-	FriedlanderNode->SimTime_s             = SimTime_s;
-	FriedlanderNode->EffectiveCharge_kgTNT = EffectiveCharge_kgTNT;
-	FriedlanderNode->BurstGeometry         = BurstGeometry;
-	FriedlanderNode->VelocityGain          = ActiveProfile->VelocityGain;
-
-	// Heap-allocate the native graph and hand it off to the field system. The TUniquePtr inside
-	// FFieldSystemCommand takes ownership; we never delete this pointer.
-	TArray<const UFieldNodeBase*> Nodes;
-	FFieldNodeBase* NativeRoot = FriedlanderNode->NewEvaluationGraph(Nodes);
-	if (!NativeRoot)
-	{
-		return;
-	}
-
-	FFieldSystemCommand Command(EFieldPhysicsType::Field_LinearForce, NativeRoot);
-	DispatchFieldCommand(Command, /*IsTransient=*/ true);
-
-	// Step 5/6 diagnostic (keep for now -- removed once the GC test in Step 8 confirms Path A
-	// reliably drives Chaos chunks). Confirms the dispatch chain is firing each tick.
-	if (GEngine && bDrawDebugBlastRadius)
-	{
-		GEngine->AddOnScreenDebugMessage(/*Key=*/ 1, /*Time=*/ 2.0f, FColor::Yellow,
-			FString::Printf(TEXT("RX Path A (Friedlander): ValidPhys=%d  SimT=%.3f s  W_TNT=%.2f kg"),
-				HasValidPhysicsState() ? 1 : 0, SimTime_s, EffectiveCharge_kgTNT));
-	}
-}
-
 void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 {
 	if (!ActiveProfile)
@@ -704,10 +662,16 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, EffectiveCharge_kgTNT);
 		const FVector Dir  = Delta / Dist_cm;
 
+		// Phase 4 -- directional charge shapes: scale the throw by the shape factor along THIS receiver
+		// direction (cylinder: side-on > axial; plate: broadside > edge; 1.0 for a sphere). Energy-
+		// conserving (the factor's spherical average is 1), so a non-spherical charge redistributes the
+		// throw, it does not amplify the total.
+		const double ShapeF = UExplosionMathLibrary::GetChargeShapeFactor(ActiveProfile->Geometry, Dir);
+
 		if (Stage == 0 && SimTime_s >= Ta)   // (1) outward push when the front reaches this body
 		{
 			const double Sp = ComputeRadialImpulseStrength(
-				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain);
+				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain) * ShapeF;
 			Prim->AddImpulse(Dir * static_cast<float>(Sp), NAME_None, /*bVelChange=*/ false);
 			Stage = 1;
 			++PushedCount;
@@ -716,7 +680,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		if (Stage == 1 && SimTime_s >= Ta + Tplus)   // (2) inward suction (implosion) after T+
 		{
 			const double Sn = ComputeRadialSuctionImpulseStrength(
-				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain);
+				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain) * ShapeF;
 			Prim->AddImpulse(-Dir * static_cast<float>(Sn), NAME_None, /*bVelChange=*/ false);
 			Stage = 2;
 		}

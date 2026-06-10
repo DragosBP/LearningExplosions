@@ -29,6 +29,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Detonation")
 	TObjectPtr<UExplosionProfile> Profile;
 
+	/** Active-blast window (s). Single source of truth: pushed to BOTH the analytical solver and the
+	 *  acoustic FDTD run at Detonate, so the two paths can never desync. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Detonation", meta = (Units = "s", ClampMin = "0.0"))
+	double BlastDuration_s = 0.5;
+
 	/** Solver subobject created in the constructor. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Detonation")
 	TObjectPtr<UExplosionSolverComponent> Solver;
