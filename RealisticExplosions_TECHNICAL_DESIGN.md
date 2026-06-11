@@ -1,13 +1,18 @@
 # RealisticExplosions -- Technical Design Document
 
-ASCII-only. Last updated 2026-06-10 (Phase 3 COMPLETE through Step 9b + Phase 4 Steps 1-2). Phase 3:
+ASCII-only. Last updated 2026-06-11 (Phase 3 COMPLETE through Step 9b + Phase 4 COMPLETE, Steps 1-8). Phase 3:
 voxel acoustic hybrid solver -- grid, FDTD core, boundaries, hybrid source coupling, scene voxelization,
 real-time async run, geometry-aware forces + damage, confined/bunker showcase (emergent secondary shock
 + doorway diffraction), worker-side reverberation probe, Step 9 (cell-budget perf cap + voxelization
 timing + rigid ground plane), Step 9b (absorbing outer boundary + AnalyzeReverberation same-sign
 tightening), and the acoustic-field momentum-flux impulse for in-grid bodies. Phase 4: Step 1 DIRECTIONAL
 CHARGE SHAPES (GetChargeShapeFactor, P2 multipole) + Step 2 SETTINGS CENTRALIZATION (one epicenter Blast
-Duration drives both solvers; categorized panels). MAJOR ARCHITECTURE CHANGE: the THROW is now
+Duration drives both solvers; categorized panels); Steps 3-8 added the TOOLING layer:
+UExplosionLabDeveloperSettings (project-wide defaults), UExplosionLabSubsystem (active-explosion
+registry + perf buffer + slow-mo), UExplosionProfileInspectorModel (reflection-driven runtime parameter
+inspector over a DUPLICATED profile), the perf-monitor readout, a separate editor-only module
+(RealisticExplosionsEditor: profile details customization + asset factory + epicenter visualizer), and a
+one-screen sandbox HUD verifying it all. MAJOR ARCHITECTURE CHANGE: the THROW is now
 IMPULSE-BASED EVERYWHERE and frame-rate-independent -- the old Path A (per-tick Chaos Field_LinearForce +
 the UBlastFieldNode_Friedlander class) was RETIRED; throwable bodies are excluded from voxelization; the
 solver re-inits each detonation. NOTE: the roadmap is now SEVEN phases -- VFX moved to a new Phase 6 and
@@ -102,10 +107,23 @@ Functionalities IMPLEMENTED so far:
     a doorway -- effects the free-field model cannot. Measured at a probe (a placeable Probe Actor
     marker) recorded at the FDTD timestep on the worker thread (Step 8b) and reported as direct +
     secondary peak with the reverberation delay.
-  - PHASE 4 (Step 1) DIRECTIONAL CHARGE SHAPES: a cylinder throws more blast side-on, a plate along its
-    face normal, via an energy-conserving P2-multipole shape factor (GetChargeShapeFactor) that scales
-    the Path-B throw. (Step 2) SETTINGS CENTRALIZATION: one Blast Duration on the epicenter drives both
-    solvers (no desync); each component's knobs grouped into Grid/Field/Run/Debug + Tuning/Debug.
+  - PHASE 4 COMPLETE -- tooling + interactivity + directional charge shapes (all 8 steps):
+    (1) DIRECTIONAL CHARGE SHAPES: cylinder side-on / plate face-normal via an energy-conserving
+        P2-multipole factor (GetChargeShapeFactor) scaling the Path-B throw.
+    (2) SETTINGS CENTRALIZATION: one Blast Duration on the epicenter drives both solvers; each
+        component's knobs grouped (Grid/Field/Run/Debug + Tuning/Debug).
+    (3) PROJECT DEFAULTS: UExplosionLabDeveloperSettings (Project Settings -> Plugins -> Real Explosion)
+        -- default profile, voxel-cell ceiling, master debug-draw gate.
+    (4) LAB SUBSYSTEM: UExplosionLabSubsystem (GameInstance) -- active-explosion registry, rolling perf
+        buffer, slow-mo helper.
+    (5) RUNTIME PARAMETER INSPECTOR: UExplosionProfileInspectorModel reflection-walks a DUPLICATED
+        profile (never mutates the asset) into typed get/set rows; a Blueprint widget renders + live-edits
+        them, applied to the next detonation.
+    (6) PERFORMANCE MONITOR: the perf buffer carries solver-tick + voxel-FDTD-step ms + breaks + active
+        count; GetPerfReadout feeds a HUD.
+    (7) EDITOR MODULE (RealisticExplosionsEditor, editor-only): profile details customization + asset
+        factory + an epicenter component visualizer (charge-axis arrow + fireball ring).
+    (8) SANDBOX HUD: a one-screen inspector + perf + Detonate + slow-mo, used to verify (1)-(7) in PIE.
   - THROW IS NOW IMPULSE-BASED EVERYWHERE (frame-rate-independent): Path A's per-tick Chaos
     Field_LinearForce was retired; throwable physics bodies are excluded from voxelization (they no
     longer self-voxelize into walls); the solver re-inits each detonation (repeat blasts re-run).
@@ -116,8 +134,6 @@ Functionalities PLANNED:
     visualization moved to Phase 6.
   - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; (scorch decals etc.
     moved to Phase 6).
-  - Phase 4 remaining (Steps 1-2 DONE): UDeveloperSettings project defaults, runtime subsystem, UMG
-    parameter inspector, perf monitor, editor module, sandbox level.
   - GPU voxel solver + hybrid-seam scale-up, LOD, multi-blast, networking (Phase 5).
   - VFX & presentation: pressure-field visualization, shrapnel (NS_Shrapnel), scorch/blast decals,
     post-process distortion, audio + camera shake (Phase 6).
@@ -141,6 +157,9 @@ Plugin root: Plugins/RealisticExplosions/
       ExplosionEpicenter.h                -- placeable detonation actor (Layer 3)
       ExplosionDamageTypes.h              -- UExplosionThermal/BlastDamageType (Step 8)
       RealisticExplosions.h               -- module interface
+      ExplosionLabDeveloperSettings.h     -- Phase 4 Step 3: UDeveloperSettings (project-wide defaults)
+      ExplosionLabSubsystem.h             -- Phase 4 Steps 4/6: UGameInstanceSubsystem (registry + perf + slow-mo)
+      ExplosionProfileInspectorModel.h    -- Phase 4 Step 5: reflection inspector model (duplicated profile)
       (Field/BlastFieldNode_Friedlander.h -- REMOVED in Phase 4: was the Chaos field node UObject for the
                                              retired Path A; its native graph wrapped UExplosionMathLibrary
                                              ::FriedlanderPressure, which remains.)
@@ -159,9 +178,19 @@ Plugin root: Plugins/RealisticExplosions/
       ExplosionEpicenter.cpp              -- detonate + burst-geometry detection
       ExplosionDamageTypes.cpp            -- damage-type bodies
       RealisticExplosions.cpp             -- IMPLEMENT_MODULE
+      ExplosionLabDeveloperSettings.cpp   -- Phase 4 Step 3 (minimal; data + inline accessors in the header)
+      ExplosionLabSubsystem.cpp           -- Phase 4 Steps 4/6: registry + perf ring + readout + slow-mo
+      ExplosionProfileInspectorModel.cpp  -- Phase 4 Step 5: reflection walk + typed get/set + apply
       (Field/BlastFieldNode_Friedlander.cpp -- REMOVED in Phase 4 with the retired Path A.)
       Voxel/{ExplosionVoxelGrid,AcousticFDTDSolver,VoxelizeScene,BlastFDTDDriver,FieldSampling}.cpp
-      Tests/ExplosionMathLibraryTests.cpp -- 65 automation tests
+      Tests/ExplosionMathLibraryTests.cpp -- 75 automation tests
+  Source/RealisticExplosionsEditor/         -- Phase 4 Step 7: EDITOR-ONLY module (Editor type; never cooked)
+    RealisticExplosionsEditor.Build.cs      -- deps: UnrealEd, PropertyEditor, Slate/SlateCore + runtime module
+    Public/RealisticExplosionsEditor.h      -- module interface (IModuleInterface)
+    Private/RealisticExplosionsEditor.cpp   -- StartupModule registers the details customization + visualizer
+    Private/ExplosionProfileDetails.{h,cpp} -- IDetailCustomization: "Derived" readouts (EffectiveTNT, fireball R)
+    Public/ExplosionProfileFactory.h (+ Private/.cpp) -- UFactory: "Explosion Profile" in the Add menu
+    Private/ExplosionEpicenterVisualizer.{h,cpp} -- FComponentVisualizer: charge-axis arrow + fireball ring
   Content/
     Profiles/DA_TNT_1kg                   -- the calibrated 1 kg TNT profile
     Meshes/GC_TestPillar                  -- fractured pillar Geometry Collection
@@ -649,6 +678,25 @@ AD-26 SINGLE BLAST-DURATION ON THE EPICENTER drives both solvers (Phase 4 Step 2
       FDTD run can't desync. The per-component values remain as documented standalone (bRunOnBeginPlay)
       fallbacks under an "Advanced" category.
 
+AD-27 RUNTIME INSPECTOR EDITS A DUPLICATED PROFILE, NEVER THE ASSET (Phase 4 Step 5).
+      UExplosionProfileInspectorModel::BuildFromProfile does DuplicateObject<UExplosionProfile>(Source,
+      this) and edits the COPY -- editing a live UDataAsset would mutate the .uasset on disk. It then
+      reflection-walks the copy (TFieldIterator<FProperty>, editable scalars + struct recursion) into typed
+      rows with BlueprintCallable get/set, and ApplyToEpicenter points the epicenter's Profile at the copy
+      so the NEXT detonation uses the edits. CHOSEN SPLIT (user, 2026-06-11): C++ owns the reflection DATA
+      (headless-testable, no world); a Blueprint widget renders the rows -- avoids brittle runtime C++ UMG.
+      The walk SKIPS object/soft-object/class/text properties (a physics-tuning inspector, not an asset
+      picker), so future VFX asset-ref fields won't clutter it. Test ProfileInspectorModel_WalkAndEdit
+      asserts the source asset is unchanged after an edit.
+
+AD-28 EDITOR-ONLY NICETIES IN A SEPARATE MODULE (Phase 4 Step 7).
+      A second module RealisticExplosionsEditor (Type "Editor", LoadingPhase PostEngineInit) holds the
+      details customization + asset factory + component visualizer, keeping all UnrealEd/PropertyEditor
+      dependencies OUT of the runtime module (so cooked/game builds never link editor code). StartupModule
+      is commandlet-safe (visualizer registration guarded by GUnrealEd) so the headless -Cmd test run loads
+      it without crashing -- that load is the agreed mid-flight check (no runtime test delta). A new module
+      means Live Coding crashes on it -> terminal Build.sh with the editor closed (cf. AD-13 incremental deps).
+
 
 # 5. UNREAL ENGINE TOOLS / FUNCTIONALITIES USED (and where)
 
@@ -715,10 +763,29 @@ THREADING + VOXEL (Phase 3; modules Core/CoreUObject/Engine -- no new deps)
     once at detonation; the worker records that cell every FDTD step into a second locked buffer
     (FetchProbeHistory), and ReportProbe runs AnalyzeReverberation on it at blast end.
 
+TOOLING (Phase 4; modules Engine + DeveloperSettings; reflection in CoreUObject)
+  - UDeveloperSettings (module "DeveloperSettings") -- UExplosionLabDeveloperSettings; config=Game,
+    defaultconfig; GetCategoryName "Plugins" -> the Project Settings page (Step 3).
+  - UGameInstanceSubsystem (module Engine) -- UExplosionLabSubsystem; UGameInstance->GetSubsystem<>() (or
+    the typed "Get ExplosionLabSubsystem" BP node). Holds the registry + perf ring (Steps 4/6).
+  - UGameplayStatics::SetGlobalTimeDilation -- the slow-mo helper (Step 4).
+  - Reflection (CoreUObject): TFieldIterator<FProperty>, CastField<FDouble/FInt/FBool/FEnum/FByte/
+    FStructProperty>, FNumericProperty/FBoolProperty get-set, UEnum option names, FProperty::
+    ContainerPtrToValuePtr -- the inspector walk (Step 5).
+  - DuplicateObject<UExplosionProfile> -- the inspector's edit-a-copy isolation (Step 5, AD-27).
+  - EDITOR MODULE (RealisticExplosionsEditor; modules UnrealEd + PropertyEditor + Slate/SlateCore):
+    IDetailCustomization + FPropertyEditorModule::RegisterCustomClassLayout (profile "Derived" readouts),
+    UFactory (new-profile asset), FComponentVisualizer + GUnrealEd->RegisterComponentVisualizer (the
+    epicenter charge-axis arrow + fireball ring). Editor-only -> never cooked (Step 7, AD-28).
+
 BLUEPRINT / EDITOR
   - UBlueprintFunctionLibrary (UExplosionMathLibrary) -- all formulas BlueprintPure + thread-safe.
-  - Level Blueprint (L_TestPillar) -- F key calls AExplosionEpicenter.Detonate().
-  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 71 tests.
+  - Level Blueprint (L_TestPillar) -- F key calls AExplosionEpicenter.Detonate(); BeginPlay creates
+    WBP_SandboxHUD (Step 8) and adds it to the viewport.
+  - UMG widget Blueprints (Step 8): WBP_SandboxHUD (inspector + perf + Detonate + slow-mo) + WBP_InspectorRow
+    (a Widget Switcher of typed controls); a Text-property Binding drives each perf label. No C++ UMG and
+    no UMG module dep -- the C++ side is just the reflection model + the perf readout (BlueprintCallable).
+  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 75 tests.
 
 BUILD / TOOLCHAIN
   - Terminal Build.sh (editor closed) for any structural change (new UCLASS/UPROPERTY/UFUNCTION/
@@ -729,17 +796,24 @@ BUILD / TOOLCHAIN
 
 # 6. BUILD DEPENDENCIES (RealisticExplosions.Build.cs)
 
+Runtime module (RealisticExplosions.Build.cs):
 Public:  Core, PhysicsCore, Chaos, ChaosCore, ChaosSolverEngine, FieldSystemEngine,
-         GeometryCollectionEngine, Niagara
+         GeometryCollectionEngine, Niagara, DeveloperSettings
 Private: CoreUObject, Engine, Slate, SlateCore
-.uplugin: enables the Niagara plugin. (Chaos / GeometryCollection / Field plugins ship enabled in UE5.)
+Editor module (RealisticExplosionsEditor.Build.cs, Phase 4 Step 7 -- Editor type, never cooked):
+         Core, CoreUObject, Engine, UnrealEd, PropertyEditor, Slate, SlateCore, RealisticExplosions
+.uplugin: enables the Niagara plugin + declares BOTH modules (runtime + the editor one, Type "Editor",
+LoadingPhase PostEngineInit). (Chaos / GeometryCollection / Field plugins ship enabled in UE5.)
 
 Per-phase additions (audit trail): Phase 1 added the Chaos/Field/GeometryCollection set as the
 solver/field-node/GC code was written; Phase 2 added only "Niagara" (MPC, ApplyRadialDamage,
 UDamageType all live in Engine). Phase 3 added NO new module deps -- the voxel FDTD is plain C++ on
 Core containers; threading (FRunnable/FRunnableThread/FCriticalSection/std::atomic) is in Core; scene
 voxelization + field forces/damage use Engine collision/overlap and GeometryCollectionEngine (already
-deps). Phase 5's GPU voxel solver is the next expected dependency change (RHI/compute).
+deps). Phase 4 added "DeveloperSettings" (the settings page) and a SECOND module
+RealisticExplosionsEditor for the editor-only niceties (UnrealEd/PropertyEditor kept out of the runtime
+module); the subsystem + reflection inspector needed no new deps (Engine + CoreUObject). Phase 5's GPU
+voxel solver is the next expected dependency change (RHI/compute).
 
 
 # 7. EXPLOSION PROFILES -- creation and parameter meaning
@@ -826,9 +900,9 @@ Solver" -- full consolidation into one inspector is Phase 4.
 
 Seven phases total. Phase 1 = analytical MVP [COMPLETE]; Phase 2 = Niagara + heat + realism, Steps
 1-12 [COMPLETE] (+ Phase 2D backlog, incl. the Path-B impulse fix [DONE]); Phase 3 = voxel acoustic
-hybrid [COMPLETE, through Step 9b]; Phase 4 = tooling/interactivity + directional charge shapes [Steps
-1-2 DONE]; Phase 5 = advanced physics & perf; Phase 6 = VFX & presentation; Phase 7 = showcase &
-comparison levels.
+hybrid [COMPLETE, through Step 9b]; Phase 4 = tooling/interactivity + directional charge shapes
+[COMPLETE, Steps 1-8]; Phase 5 = advanced physics & perf; Phase 6 = VFX & presentation; Phase 7 =
+showcase & comparison levels.
 
 --------------------------------------------------------------------------------
 PHASE 1 -- MVP analytical solver + fractured-pillar showcase  [COMPLETE]
@@ -967,11 +1041,13 @@ Test count progression (Phase 3): 48 (end Phase 2) -> 50 (grid) -> 53 (FDTD core
   same-sign rejection) = 71 at end of Phase 3.
 Test count progression (Phase 4): 71 -> 72 (Step 1: the GetChargeShapeFactor 1.0-stub test replaced by
   ChargeShapeFactor_Directional + _EnergyConserved) -> 71 (Path A retired: removed the
-  FriedlanderNode_NewEvaluationGraph wiring test). Step 2 (settings) and the throw bug-fixes
-  (voxelizer-ignore-bodies, re-detonation reset) are config / world-glue -> no test delta. CURRENT TOTAL: 71.
+  FriedlanderNode_NewEvaluationGraph wiring test; Step 2 + the throw bug-fixes are config/world-glue, no
+  delta) -> 72 (Step 3: DeveloperSettings_DefaultsSane) -> 73 (Step 4: PerfRing_RollingWindow) -> 74
+  (Step 5: ProfileInspectorModel_WalkAndEdit -- walk + get/set + source-asset isolation) -> 75 (Step 6:
+  PerfReadout_Formats). Steps 7-8 add no headless tests (editor-GUI / PIE verification). CURRENT TOTAL: 75.
 
 --------------------------------------------------------------------------------
-PHASE 4 -- Tooling + interactivity + directional charge shapes   [Steps 1-2 DONE]
+PHASE 4 -- Tooling + interactivity + directional charge shapes   [COMPLETE -- Steps 1-8]
 --------------------------------------------------------------------------------
   Step 1 DIRECTIONAL CHARGE SHAPES [DONE]: GetChargeShapeFactor (energy-conserving P2 multipole --
         cylinder side-on for L/D>1 / axial for L/D<1, plate face-normal) scales the Path-B throw
@@ -983,8 +1059,35 @@ PHASE 4 -- Tooling + interactivity + directional charge shapes   [Steps 1-2 DONE
         - Path A (per-tick Chaos Field_LinearForce) RETIRED + FriedlanderNode class deleted (AD-8).
         - Voxelizer excludes SIMULATING physics bodies so throwables don't self-voxelize into walls (AD-24).
         - Solver re-inits / re-voxelizes each detonation so repeat blasts re-run the FDTD (AD-25).
-  Remaining [PLANNED]: Step 3 UDeveloperSettings (project defaults), Step 4 lab subsystem, Step 5 runtime
-        UMG parameter inspector, Step 6 perf monitor, Step 7 editor module, Step 8 sandbox level.
+  Step 3 PROJECT DEVELOPER SETTINGS [DONE]: UExplosionLabDeveloperSettings (config=Game, "Plugins" ->
+        "Real Explosion") -- DefaultProfile (epicenter fallback), MaxVoxelCellsCeiling (clamps each grid's
+        budget), bMasterDebugEnable (gates ALL debug draws). +"DeveloperSettings" Build.cs dep. Test
+        DeveloperSettings_DefaultsSane.
+  Step 4 LAB SUBSYSTEM [DONE]: UExplosionLabSubsystem (UGameInstanceSubsystem) -- active-explosion registry
+        (epicenter registers at Detonate, solver unregisters at blast end), a fixed-capacity perf ring
+        (FExplosionPerfSample), SetBlastTimeDilation slow-mo. No new dep (Engine module). Test
+        PerfRing_RollingWindow.
+  Step 5 RUNTIME PARAMETER INSPECTOR [DONE]: UExplosionProfileInspectorModel -- DuplicateObject the profile
+        (the on-disk asset is NEVER mutated), TFieldIterator<FProperty> walk into typed rows
+        (Real/Int/Bool/Enum/Vector + struct recursion), BlueprintCallable get/set by row index,
+        ApplyToEpicenter points Profile at the duplicate. C++ DATA + a Blueprint widget renders it (user
+        decision; no runtime C++ UMG). No new dep. Test ProfileInspectorModel_WalkAndEdit (asserts the
+        SOURCE asset stays unchanged -- the headline guarantee). (AD-27.)
+  Step 6 PERFORMANCE MONITOR [DONE]: completed the perf buffer with REAL voxel-FDTD step timing (the worker
+        publishes avg ms/step under its lock; the acoustic component reports it; PushPerfSample folds it
+        into the solver's per-frame sample) + a pure FExplosionPerfReadout formatter (GetPerfReadout) the
+        HUD binds. "field dispatches/sec" + "active LOD" omitted (Path A retired / no LOD yet). Test
+        PerfReadout_Formats.
+  Step 7 EDITOR MODULE [DONE]: a NEW editor-only module RealisticExplosionsEditor (Editor type,
+        PostEngineInit) -- IDetailCustomization (a "Derived" category: live EffectiveTNT + fireball radius),
+        a UFactory ("Explosion Profile" in the Add menu), an FComponentVisualizer drawing the charge-axis
+        arrow + fireball ring on the epicenter. Commandlet-safe StartupModule (guarded by GUnrealEd); the
+        mid-flight load check = headless 75/75 with the module loaded. (AD-28.)
+  Step 8 SANDBOX HUD [DONE]: a one-screen Blueprint HUD (Detonate button, slow-mo slider, the reflection
+        inspector via per-row WBP_InspectorRow widgets, perf readout via Text-property bindings) -- used to
+        PIE-verify Steps 3-7 (inspector live-edit + source-asset isolation, perf numbers, registry/slow-mo,
+        the Project Settings page, the editor-module GUI). All verified. (Multi-blast HUD control + an H-key
+        toggle are deferred to Phase 6 -- see Phase 6.)
 
 --------------------------------------------------------------------------------
 PHASE 5 -- Advanced physics & perf   [PLANNED, names only]
@@ -1103,6 +1206,19 @@ PHASE 7 -- Showcase & comparison levels   [PLANNED, names only]
     voxelization gives STAIRCASED boundaries (~O(dx); section 3.3 S4) -- finer dx or conformal/finite-
     volume fitting (Bilbao 2013) is the higher-accuracy alternative, parked. Voxelization runs N^3
     collision overlaps at detonation (a brief one-time cost; coarse grid for the preview).
+
+  - RUNTIME INSPECTOR SCOPE (Phase 4 Step 5): the reflection walk handles only EDITABLE SCALARS
+    (double/int/bool/enum + FVector) and recurses structs (FChargeGeometry). It deliberately SKIPS
+    object/soft-object/class/text properties -- so VFX asset refs, damage-type classes, and DisplayName
+    are NOT runtime-editable (they remain editable in the editor details panel). EditCondition meta is
+    ignored (e.g. CustomRelativeEffectiveness shows even for non-Custom explosives). Upside: any NEW
+    editable scalar added to the Profile in a later phase appears in the inspector automatically.
+
+  - SANDBOX HUD = SINGLE-EPICENTER + always-on (Phase 4 Step 8): the HUD binds to ONE epicenter (Get
+    Actor Of Class) and is always visible; perf is a single global slot (last reporter wins under
+    concurrent blasts). Multi-blast HUD control (an epicenter picker + per-epicenter perf) and an H-key
+    visibility toggle are DEFERRED to Phase 6 (see section 8 Phase 6). The underlying solvers already run
+    multiple independent blasts (the Lab subsystem registry counts them); this is only a HUD limitation.
 
 
 # 10. VERIFICATION
