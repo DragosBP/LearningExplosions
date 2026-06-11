@@ -75,6 +75,18 @@ struct FAcousticFDTDSolver
 	 */
 	void AddSoftSource(const FIntVector& Center, double SigmaCells, float Amplitude);
 
+	/**
+	 * Phase 5 Step 2 -- ANISOTROPIC (ellipsoidal) soft source: an additive Gaussian blob with separate
+	 * widths ALONG the axis (SigmaParallel) and PERPENDICULAR to it (SigmaPerp). A PROLATE blob
+	 * (SigmaParallel > SigmaPerp) is a LINE source -> radiates broadside-strong (a rod charge); an
+	 * OBLATE blob (SigmaParallel < SigmaPerp) is a DISC -> radiates axial-strong (a plate). Equal widths
+	 * (or a degenerate Axis) reduce EXACTLY to the isotropic AddSoftSource. The directivity is the
+	 * line/disc-source far-field pattern -- NOT a per-cell amplitude weight (which radiates the dual /
+	 * inverted lobe for a finite source). Solid cells skipped; out-of-bounds neighbours ignored.
+	 */
+	void AddSoftSourceEllipsoid(const FIntVector& Center, double SigmaParallel, double SigmaPerp,
+	                            const FVector& Axis, float Amplitude);
+
 	/** Pressure (Pa) at a cell (caller guarantees in-bounds). */
 	float SamplePressure(int32 i, int32 j, int32 k) const { return Pressure[Grid.Index(i, j, k)]; }
 

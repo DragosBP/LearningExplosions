@@ -21,9 +21,12 @@ namespace UE::RealisticExplosions::Voxel
 	 * flux (radiation pressure) the wave imparts, integrated at FDTD resolution. Directed along the
 	 * (diffracted) propagation and non-cancelling over the passage -> frame-rate-independent in-grid
 	 * throw. (NOT integral(-grad p) dt, which is rho*dv and cancels to ~0 once a linear pulse passes.)
+	 * Phase 5 Step 2 -- ChargeShape (default Sphere) makes the injected source DIRECTIONAL: each soft-
+	 * source cell is weighted by GetChargeShapeFactor(ChargeShape, dir), so the in-grid field (and thus
+	 * the in-grid throw + damage that read it) becomes anisotropic. Sphere == isotropic (no change).
 	 */
 	void AdvanceBlast(FAcousticFDTDSolver& Solver, const FIntVector& SourceCell,
 		double ChargeMass_kgTNT, EBlastGeometry Geometry, double TargetSimTime_s,
 		const FIntVector& ProbeCell = FIntVector(-1, -1, -1), TArray<float>* OutProbe = nullptr,
-		TArray<FVector3f>* OutImpulse = nullptr);
+		TArray<FVector3f>* OutImpulse = nullptr, const FChargeGeometry& ChargeShape = FChargeGeometry());
 }

@@ -34,7 +34,7 @@ class FAcousticFDTDWorker : public FRunnable
 public:
 	FAcousticFDTDWorker(FAcousticFDTDSolver* InSolver, const FIntVector& InSourceCell,
 		double InChargeMass_kgTNT, EBlastGeometry InGeometry, double InMaxDuration_s,
-		const FIntVector& InProbeCell, bool bInAccumulateImpulse)
+		const FIntVector& InProbeCell, bool bInAccumulateImpulse, const FChargeGeometry& InChargeShape)
 		: Solver(InSolver)
 		, SourceCell(InSourceCell)
 		, ChargeMass_kgTNT(InChargeMass_kgTNT)
@@ -42,6 +42,7 @@ public:
 		, MaxDuration_s(InMaxDuration_s)
 		, ProbeCell(InProbeCell)
 		, bAccumulateImpulse(bInAccumulateImpulse)
+		, ChargeShape(InChargeShape)
 	{}
 
 	virtual uint32 Run() override
@@ -67,7 +68,7 @@ public:
 				const double ComputeT0 = FPlatformTime::Seconds();   // Step 6 -- voxel-FDTD timing
 				UE::RealisticExplosions::Voxel::AdvanceBlast(*Solver, SourceCell, ChargeMass_kgTNT,
 					Geometry, SliceTarget, ProbeCell, &ProbeHistory,
-					bAccumulateImpulse ? &ImpulseAccum : nullptr);
+					bAccumulateImpulse ? &ImpulseAccum : nullptr, ChargeShape);
 				TotalComputeSeconds += FPlatformTime::Seconds() - ComputeT0;
 				Publish();
 			}
@@ -159,6 +160,8 @@ private:
 
 	bool                bAccumulateImpulse = false;   // Phase 2D -- integrate the per-cell impulse field
 	TArray<FVector3f>   ImpulseAccum;                 // worker-thread accumulator: integral (-grad p) dt
+
+	FChargeGeometry     ChargeShape;                  // Phase 5 Step 2 -- directional source weighting (Sphere default)
 
 	double              TotalComputeSeconds = 0.0;    // Step 6 -- worker-thread FDTD compute time accumulator
 
@@ -349,6 +352,7 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	bProfileWantsDamage   = true;
 	CachedBaseBlastDamage = 100.0;
 	CachedBlastDamageType = nullptr;
+	CachedChargeShape     = FChargeGeometry();   // Phase 5 Step 2 -- default Sphere -> isotropic source
 	if (const AExplosionEpicenter* Epi = Cast<AExplosionEpicenter>(GetOwner()))
 	{
 		if (Epi->Profile)
@@ -357,6 +361,7 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 			bProfileWantsDamage   = Epi->Profile->bApplyExplosionDamage;
 			CachedBaseBlastDamage = Epi->Profile->BaseBlastDamage;
 			CachedBlastDamageType = Epi->Profile->BlastDamageType;
+			CachedChargeShape     = Epi->Profile->Geometry;   // Phase 5 Step 2 -- directional acoustic source
 		}
 	}
 
@@ -388,7 +393,8 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	}
 
 	Worker = new FAcousticFDTDWorker(&Solver, SourceCell, EffectiveCharge_kgTNT,
-		EBlastGeometry::FreeAir, BlastDuration_s, ProbeCell, /*bAccumulateImpulse*/ bDriveForces);
+		EBlastGeometry::FreeAir, BlastDuration_s, ProbeCell, /*bAccumulateImpulse*/ bDriveForces,
+		CachedChargeShape);
 	WorkerThread = FRunnableThread::Create(Worker, TEXT("RXAcousticFDTD"));
 }
 

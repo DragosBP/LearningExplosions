@@ -68,15 +68,45 @@ public:
 	 *   Cylinder: Q grows with L/D (radial/side-on lobe); for L/D < 1 (a disc) Q flips negative ->
 	 *             AXIAL lobe (energy directed along the axis).
 	 *   Plate:    negative Q (face-normal/broadside lobe); contrast grows with AspectRatio (~3x max).
-	 *   Sphere / Shaped: 1.0 (Sphere is exact; Shaped's focused jet is a Phase 5 stretch).
+	 *   Shaped:   Munroe-effect FORWARD JET along +AxisDirection -- a von Mises-Fisher lobe (FRONT/BACK
+	 *             ASYMMETRIC, unlike the symmetric P2 shapes), energy-conserving (<f> = 1); jet sharpness
+	 *             from the cone half-angle (AspectRatio, rad). Sphere: 1.0 (isotropic, exact).
 	 * Returns 1.0 for a degenerate (near-zero) axis or receiver. ReceiverDirectionFromCharge points
 	 * from the charge centre toward the point of interest (normalized internally).
 	 * Sources: Held (1983); Knock & Davies (2015); "Blast loads ... cylindrical shells ... charge
-	 * orientations," Sci. Reports 13 (2023); Zhao et al. (2021); UFC 3-340-02 (plate broadside/edge).
+	 * orientations," Sci. Reports 13 (2023); Zhao et al. (2021); UFC 3-340-02 (plate broadside/edge);
+	 * Birkhoff/MacDougall/Pugh/Taylor (1948) + Walters & Zukas (shaped-charge jet); Fisher (1953) (vMF).
 	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
 			  meta = (DisplayName = "Get Charge Shape Factor"))
 	static double GetChargeShapeFactor(const FChargeGeometry& Geometry, FVector ReceiverDirectionFromCharge);
+
+	/**
+	 * Directional overpressure DAMAGE fraction for non-spherical charges. Scales a base [0,1] blast-damage
+	 * fraction by the charge shape factor along the receiver direction, so damage is anisotropic in the
+	 * SAME way the throw is (a cylinder's broadside takes more blast injury than its ends). Shares the
+	 * energy-conserving P2 multipole of GetChargeShapeFactor (<f> = 1, so it REDISTRIBUTES damage, it does
+	 * not inflate the total); the result is clamped back to a valid [0,1] fraction, which caps the strong
+	 * lobe at full damage. A Sphere (or a degenerate axis/receiver) returns BaseFraction unchanged.
+	 * ReceiverDirectionFromCharge points from the charge centre toward the actor (normalized internally;
+	 * same convention as the throw). See AD-23 / formula (R); same sources as GetChargeShapeFactor.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Damage")
+	static double DirectionalDamageFraction(double BaseFraction, const FChargeGeometry& Geometry,
+	                                        FVector ReceiverDirectionFromCharge);
+
+	/**
+	 * Acoustic-source aspect ratio E = sigma_parallel / sigma_perp for a charge's IN-GRID FDTD source.
+	 * A rod cylinder (L/D > 1) is modeled as a LINE source elongated along its axis (E > 1, prolate ->
+	 * radiates broadside-strong, like a coherent line array); a plate/disc as an OBLATE source flattened
+	 * along its normal (E < 1 -> axial/normal-strong); a sphere is isotropic (E = 1). Mirrors
+	 * GetChargeShapeFactor's L/D sign flip at L/D = 1. A line/disc SOURCE GEOMETRY is the physically
+	 * correct mechanism for directional blast -- a per-cell amplitude weight radiates the inverted lobe
+	 * for a finite source. Refs: Knock & Davies (2015); Sci. Reports 13 (2023); Zhao (2021) (cylindrical-
+	 * charge directional blast) + Kinsler & Frey, "Fundamentals of Acoustics" (line-source broadside lobe).
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge")
+	static double GetChargeSourceElongation(const FChargeGeometry& Geometry);
 
 	// ===== Scaled distance & arrival =====
 

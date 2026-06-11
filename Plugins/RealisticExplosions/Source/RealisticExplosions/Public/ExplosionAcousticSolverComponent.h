@@ -143,6 +143,7 @@ private:
 	bool bProfileWantsDamage = true;
 	double CachedBaseBlastDamage = 100.0;
 	TSubclassOf<UDamageType> CachedBlastDamageType;
+	FChargeGeometry CachedChargeShape;   // Phase 5 Step 2 -- charge shape cached from Profile (directional source)
 
 	// Step 8b -- probe reverberation readout. The fine (per-solver-step) history lives on the worker;
 	// ReportProbe fetches it. ProbeHistory is kept only as a reset-tracked scratch buffer.

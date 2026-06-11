@@ -5,7 +5,8 @@ namespace UE::RealisticExplosions::Voxel
 {
 void AdvanceBlast(FAcousticFDTDSolver& Solver, const FIntVector& SourceCell,
 	double ChargeMass_kgTNT, EBlastGeometry Geometry, double TargetSimTime_s,
-	const FIntVector& ProbeCell, TArray<float>* OutProbe, TArray<FVector3f>* OutImpulse)
+	const FIntVector& ProbeCell, TArray<float>* OutProbe, TArray<FVector3f>* OutImpulse,
+	const FChargeGeometry& ChargeShape)
 {
 	if (Solver.dt_s <= 0.0)
 	{
@@ -26,13 +27,25 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, const FIntVector& SourceCell,
 	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
 	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
 
+	// Phase 5 Step 2 -- directional source GEOMETRY (constant over the blast). A rod cylinder injects as a
+	// LINE along its axis (radiates broadside-strong), a plate as a DISC (axial-strong), a sphere as an
+	// isotropic blob. Volume-preserving widths (SigPar * SigPerp^2 == SigmaBase^3) so the shape
+	// REDISTRIBUTES the injected energy by geometry without adding any.
+	const double SigmaBase = 1.5;
+	const double SrcE    = UExplosionMathLibrary::GetChargeSourceElongation(ChargeShape);
+	const double SigPar  = SigmaBase * FMath::Pow(SrcE,  2.0 / 3.0);
+	const double SigPerp = SigmaBase * FMath::Pow(SrcE, -1.0 / 3.0);
+
 	while (Solver.StepCount * Solver.dt_s < TargetSimTime_s)
 	{
 		const double t = Solver.StepCount * Solver.dt_s;
 		const double s = (t <= Tplus) ? UExplosionMathLibrary::FriedlanderPressure(t, Pso, Tplus, b) : 0.0;
 		if (s != 0.0)
 		{
-			Solver.AddSoftSource(SourceCell, 1.5, static_cast<float>(s));
+			// Inject the analytical waveform as a LINE/DISC source per the charge geometry (broadside for
+			// a rod, axial for a plate, isotropic for a sphere) -- the radiated field carries the lobe.
+			Solver.AddSoftSourceEllipsoid(SourceCell, SigPar, SigPerp, ChargeShape.AxisDirection,
+				static_cast<float>(s));
 		}
 		Solver.Step();
 		if (bProbe)

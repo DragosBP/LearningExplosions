@@ -71,7 +71,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	// exactly once when this blast's wave arrives. Stale entries from a previous detonation would
 	// otherwise prevent the same GC from breaking on the new shot.
 	CrumbledGCs.Reset();
-	PendingLaunchGCs.Reset();
+	PendingChunkLaunches.Reset();
 
 	// Phase 2D fix -- reset per-body Path B impulse staging (outward push + inward suction, once each).
 	BodyImpulseStage.Reset();
@@ -222,15 +222,22 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					{
 						continue;
 					}
-					const double R_m  = (A->GetActorLocation() - DetonationLocation).Size() * 0.01;
-					const double Frac = ComputeOverpressureDamageFraction(
+					// Phase 5 Step 1 -- directional charge shapes: reuse ONE Delta for the distance and the
+					// receiver direction, then weight the overpressure damage by the SAME shape factor that
+					// already steers the throw, so a cylinder's broadside takes more blast injury than its
+					// ends (energy-conserving P2 multipole; clamped to a valid [0,1] fraction).
+					const FVector Delta = A->GetActorLocation() - DetonationLocation;
+					const double  R_m   = Delta.Size() * 0.01;
+					const double  Frac  = ComputeOverpressureDamageFraction(
 						R_m, EffectiveCharge_kgTNT,
 						UE::RealisticExplosions::BlastInjury::Pso_InjuryThreshold_Pa,
 						UE::RealisticExplosions::BlastInjury::Pso_Lethal_Pa);
-					if (Frac > 0.0)
+					const double  DirFrac = UExplosionMathLibrary::DirectionalDamageFraction(
+						Frac, ActiveProfile->Geometry, Delta.GetSafeNormal());
+					if (DirFrac > 0.0)
 					{
 						UGameplayStatics::ApplyDamage(A,
-							static_cast<float>(ActiveProfile->BaseBlastDamage * Frac), nullptr, Causer, BlastDT);
+							static_cast<float>(ActiveProfile->BaseBlastDamage * DirFrac), nullptr, Causer, BlastDT);
 						Damaged.Add(A);
 						++BlastActors;
 					}
@@ -482,6 +489,25 @@ double UExplosionSolverComponent::ComputeRadialImpulseStrength(
 	// (object velocity proportional to imparted specific impulse; i = v*rho*t -> v = i*A/m);
 	// UFC 3-340-02 (object/fragment velocities from blast impulse).
 	return iPlus * VelocityGain;
+}
+
+FVector UExplosionSolverComponent::ComputeDirectionalChunkLaunchVelocity(
+	const FVector& ChunkWorldPos, const FVector& DetonationLocation, double ChargeMass_kgTNT,
+	EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg, const FChargeGeometry& ChargeShape)
+{
+	// Phase 5 Step 3 -- per-chunk directional launch (cm/s). Same impulse-momentum magnitude as the old
+	// whole-GC AddRadialImpulse (i+(Z)*VelocityGain / mass) but along THIS chunk's own radial direction
+	// and scaled by the energy-conserving charge-shape factor (broadside > end-on for a rod; sphere -> 1).
+	const FVector Delta = ChunkWorldPos - DetonationLocation;
+	const FVector Dir   = Delta.GetSafeNormal();
+	if (Dir.IsNearlyZero() || ChunkMass_kg <= 0.0)
+	{
+		return FVector::ZeroVector;
+	}
+	const double R_m      = Delta.Size() * 0.01;
+	const double Strength = ComputeRadialImpulseStrength(R_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+	const double ShapeF   = UExplosionMathLibrary::GetChargeShapeFactor(ChargeShape, Dir);
+	return Dir * (Strength * ShapeF / ChunkMass_kg);
 }
 
 double UExplosionSolverComponent::ComputeRadialSuctionImpulseStrength(
@@ -766,26 +792,42 @@ void UExplosionSolverComponent::DispatchStrainField()
 	const double W   = EffectiveCharge_kgTNT;
 	const double W13 = FMath::Pow(FMath::Max(W, 1.0e-9), 1.0 / 3.0);
 
-	// Step 7b (DEFERRED launch) -- apply the radial blast impulse for GCs that crumbled on a PREVIOUS
-	// tick. Their chunks are now free particles, so the impulse actually reaches them (a same-tick
-	// impulse misses -- Chaos runs the field before the cluster release in the shared physics step).
-	for (const TObjectPtr<UGeometryCollectionComponent>& GC : PendingLaunchGCs)
+	// Step 3 (DEFERRED PER-CHUNK launch) -- the chunks freed last tick (collected from the break events)
+	// are now free particles, so a per-chunk DIRECTIONAL velocity reaches them (a same-tick set misses --
+	// Chaos releases the cluster after the field in the shared physics step). Each chunk flies along its
+	// own radial direction, scaled by the charge-shape factor (broadside > end-on for a rod; sphere -> 1).
+	int32  ChunksLaunched = 0;
+	double MaxLaunchSpeed = 0.0;
+	for (const FPendingChunkLaunch& Chunk : PendingChunkLaunches)
 	{
-		if (!GC)
+		UGeometryCollectionComponent* GC = Chunk.GC.Get();
+		if (!GC || Chunk.Bone == INDEX_NONE)
 		{
 			continue;
 		}
-		const double R_m = (GC->GetComponentLocation() - DetonationLocation).Size() * 0.01;
-		if (R_m < 1.0e-3)
+		// Per-chunk mass for the impulse-momentum launch (v = J / m). Read it from the rest collection
+		// (the bone's own Mass attribute) so it is correct for whatever the break index refers to -- a leaf,
+		// or a sub-cluster in a multi-level GC. (BreakEvent.Mass also gives the leaf mass for a flat GC.)
+		// NOTE: heavy chunks just launch SLOWLY -- they need a higher Profile VelocityGain, not a code fix
+		// (e.g. GC_TestPillar at density 2500 kg/m^3 -> ~10-50 kg chunks).
+		float ChunkMass = 0.0f; FBox ChunkExtents;
+		GC->GetMassAndExtents(Chunk.Bone, ChunkMass, ChunkExtents);
+		const FVector V = ComputeDirectionalChunkLaunchVelocity(Chunk.Location, DetonationLocation, W,
+			BurstGeometry, ActiveProfile->VelocityGain, ChunkMass, ActiveProfile->Geometry);
+		if (!V.IsNearlyZero())
 		{
-			continue;
+			GC->ApplyLinearVelocity(Chunk.Bone, V);
+			++ChunksLaunched;
+			MaxLaunchSpeed = FMath::Max(MaxLaunchSpeed, V.Size());
 		}
-		const double Strength = ComputeRadialImpulseStrength(R_m, W, BurstGeometry, ActiveProfile->VelocityGain);
-		GC->AddRadialImpulse(DetonationLocation, /*Radius (unused for Constant)*/ 0.0f,
-		                     static_cast<float>(Strength), ERadialImpulseFalloff::RIF_Constant,
-		                     /*bVelChange=*/ false);
 	}
-	PendingLaunchGCs.Reset();
+	if (GEngine && bDrawDebugBlastRadius && ChunksLaunched > 0 && MasterDebugEnabled())
+	{
+		GEngine->AddOnScreenDebugMessage(/*Key=*/ 8, /*Time=*/ 4.0f, FColor::Green,
+			FString::Printf(TEXT("RX Step3 (GC throw): launched %d chunks  max|v|=%.0f cm/s"),
+				ChunksLaunched, MaxLaunchSpeed));
+	}
+	PendingChunkLaunches.Reset();
 
 	int32 NewlyCrumbled = 0;
 	double LastCrumbleR_m = 0.0;   // Step 11 -- distance of the most recent crumble, for the launch-speed readout
@@ -814,13 +856,9 @@ void UExplosionSolverComponent::DispatchStrainField()
 		{
 			GC->CrumbleActiveClusters();
 
-			// Step 7b -- queue this GC for its radial blast IMPULSE on the NEXT tick (see the deferred-
-			// launch block at the top of this function). Applying the impulse here, the same tick as
-			// the crumble, misses because Chaos runs the impulse field before the cluster release in
-			// the shared physics step -- it would hit the still-clustered body. One tick later the
-			// chunks are free particles and the impulse (i+(Z) * VelocityGain, radial, mass-scaled)
-			// launches them outward.
-			PendingLaunchGCs.Add(GC);
+			// Step 3 -- the freed chunks are collected per-chunk from the break events (HandleGCBreakEvent)
+			// and launched directionally on the NEXT tick (the deferred per-chunk block at the top of this
+			// function). Nothing to queue here beyond the crumble itself.
 
 			CrumbledGCs.Add(GC);
 			LastCrumbleR_m = R_m;
@@ -890,6 +928,21 @@ void UExplosionSolverComponent::SubscribeToNearbyGCs()
 void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& BreakEvent)
 {
 	++BreakEventsThisFrame;   // Phase 4 Step 4 -- counted into the per-frame perf sample
+
+	// Phase 5 Step 3 -- collect this freed chunk for its PER-CHUNK directional launch on the next tick
+	// (only while the blast is active, so settling debris isn't re-kicked). The break payload gives the
+	// bone index + world location; BreakEvent.Velocity is (0,0,0) and BreakEvent.Mass is the CLUSTER mass
+	// for crumble breaks, so the launch derives direction geometrically and queries the real chunk mass.
+	if (bActive)
+	{
+		if (UGeometryCollectionComponent* GC = Cast<UGeometryCollectionComponent>(BreakEvent.Component))
+		{
+			FPendingChunkLaunch& P = PendingChunkLaunches.AddDefaulted_GetRef();
+			P.GC       = GC;
+			P.Bone     = BreakEvent.Index;
+			P.Location = BreakEvent.Location;
+		}
+	}
 
 	// Phase 2 Step 2 -- spawn a one-shot Niagara debris burst at the break point, driven by the
 	// break payload. BreakEvent.Velocity is cm/s (UE world units); BreakEvent.Mass is kg.

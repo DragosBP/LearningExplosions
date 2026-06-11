@@ -186,11 +186,25 @@ double FAcousticFDTDSolver::AcousticEnergy() const
 
 void FAcousticFDTDSolver::AddSoftSource(const FIntVector& Center, double SigmaCells, float Amplitude)
 {
-	// Additive (soft / transparent) Gaussian blob. Sources: Schneider, "Understanding the FDTD Method"
-	// (soft vs hard); Sheaffer & Fazenda (2012) DAFx (additive source agrees with analytic solutions).
-	const double Sigma   = FMath::Max(SigmaCells, 0.25);
-	const int32  Radius  = FMath::Max(1, FMath::CeilToInt(3.0 * Sigma));
-	const double TwoS2   = 2.0 * Sigma * Sigma;
+	// Isotropic special case of the ellipsoidal source (equal widths -> axis irrelevant).
+	AddSoftSourceEllipsoid(Center, SigmaCells, SigmaCells, FVector::ZeroVector, Amplitude);
+}
+
+void FAcousticFDTDSolver::AddSoftSourceEllipsoid(const FIntVector& Center, double SigmaParallel,
+	double SigmaPerp, const FVector& Axis, float Amplitude)
+{
+	// Additive (soft / transparent) Gaussian blob with anisotropic widths: SigmaParallel along Axis,
+	// SigmaPerp across it. Prolate (par > perp) = LINE source -> broadside radiation; oblate = DISC ->
+	// axial radiation; equal widths = isotropic. Sources: Schneider, "Understanding the FDTD Method"
+	// (soft vs hard); Sheaffer & Fazenda (2012) DAFx (additive source ~ analytic); line/disc-source
+	// directivity: Kinsler & Frey, "Fundamentals of Acoustics" (a coherent line source = broadside lobe).
+	const double SigPar   = FMath::Max(SigmaParallel, 0.25);
+	const double SigPerp  = FMath::Max(SigmaPerp,     0.25);
+	const double TwoPar2  = 2.0 * SigPar  * SigPar;
+	const double TwoPerp2 = 2.0 * SigPerp * SigPerp;
+	const int32  Radius   = FMath::Max(1, FMath::CeilToInt(3.0 * FMath::Max(SigPar, SigPerp)));
+	FVector AxisN = Axis;
+	const bool bHasAxis = AxisN.Normalize();   // false (-> treat as isotropic) for a degenerate axis
 
 	for (int32 dk = -Radius; dk <= Radius; ++dk)
 	for (int32 dj = -Radius; dj <= Radius; ++dj)
@@ -206,8 +220,11 @@ void FAcousticFDTDSolver::AddSoftSource(const FIntVector& Center, double SigmaCe
 		{
 			continue;
 		}
-		const double R2 = static_cast<double>(di * di + dj * dj + dk * dk);
-		Pressure[Idx] += Amplitude * static_cast<float>(FMath::Exp(-R2 / TwoS2));
+		const FVector R(static_cast<double>(di), static_cast<double>(dj), static_cast<double>(dk));
+		const double RPar   = bHasAxis ? FVector::DotProduct(R, AxisN) : 0.0;   // component along the axis
+		const double RPerp2 = FMath::Max(0.0, R.SizeSquared() - RPar * RPar);   // squared perpendicular dist
+		const double W = FMath::Exp(-(RPar * RPar) / TwoPar2 - RPerp2 / TwoPerp2);
+		Pressure[Idx] += Amplitude * static_cast<float>(W);
 	}
 }
 

@@ -157,9 +157,102 @@ bool FRX_ChargeShapeFactor_EnergyConserved::RunTest(const FString&)
 	const double Mc3 = MeanOverSphere(EChargeShape::Cylinder, 3.0);
 	const double Mc05 = MeanOverSphere(EChargeShape::Cylinder, 0.5);
 	const double Mp3 = MeanOverSphere(EChargeShape::Plate, 3.0);
+	const double Mjet = MeanOverSphere(EChargeShape::Shaped, 0.7);   // Step 4 -- the vMF jet is also <f>=1
 	TestTrue(*FString::Printf(TEXT("cyl L/D=3 spherical mean ~1: %.4f"), Mc3),  FMath::Abs(Mc3 - 1.0) <= 0.02);
 	TestTrue(*FString::Printf(TEXT("cyl L/D=0.5 spherical mean ~1: %.4f"), Mc05), FMath::Abs(Mc05 - 1.0) <= 0.02);
 	TestTrue(*FString::Printf(TEXT("plate aspect=3 spherical mean ~1: %.4f"), Mp3), FMath::Abs(Mp3 - 1.0) <= 0.02);
+	TestTrue(*FString::Printf(TEXT("shaped jet spherical mean ~1: %.4f"), Mjet), FMath::Abs(Mjet - 1.0) <= 0.02);
+	return true;
+}
+
+// Phase 5 Step 4 -- shaped charge fires a FORWARD jet along +AxisDirection (von Mises-Fisher lobe): strong
+// forward, ~0 backward, FRONT/BACK ASYMMETRIC -- unlike the symmetric cylinder/plate P2 lobe.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ChargeShapeFactor_ShapedJet,
+	"RealisticExplosions.Math.Charge.ChargeShapeFactor_ShapedJet", RX_TEST_FLAGS)
+bool FRX_ChargeShapeFactor_ShapedJet::RunTest(const FString&)
+{
+	const FVector Fwd(0, 0, 1), Side(1, 0, 0), Back(0, 0, -1);
+	auto F = [](double ConeHalfAngleRad, const FVector& Dir) -> double
+	{
+		FChargeGeometry G; G.Shape = EChargeShape::Shaped; G.AspectRatio = ConeHalfAngleRad;
+		G.AxisDirection = FVector(0, 0, 1);
+		return UExplosionMathLibrary::GetChargeShapeFactor(G, Dir);
+	};
+
+	const double ff = F(0.4, Fwd), fs = F(0.4, Side), fb = F(0.4, Back);
+	// Forward strong (>1), backward weak (<1), side in between -- the jet ordering.
+	TestTrue(*FString::Printf(TEXT("jet fwd>1>back (%.3g, %.3g)"), ff, fb), ff > 1.0 && fb < 1.0);
+	TestTrue(*FString::Printf(TEXT("jet fwd>side>back (%.3g, %.3g, %.3g)"), ff, fs, fb), ff > fs && fs > fb);
+	// THE jet signature: strongly FRONT/BACK ASYMMETRIC (the P2 shapes have f(+axis) == f(-axis)).
+	TestTrue(*FString::Printf(TEXT("jet fwd >> back (ratio %.3g)"), (fb > 0.0 ? ff / fb : 0.0)), ff > 3.0 * fb);
+	// The lobe is always positive (no floor needed).
+	TestTrue(TEXT("jet back > 0"), fb > 0.0);
+	// A TIGHTER cone (smaller half-angle) -> a SHARPER, stronger forward jet.
+	TestTrue(*FString::Printf(TEXT("tighter cone stronger fwd (%.3g > %.3g)"), F(0.25, Fwd), F(0.6, Fwd)),
+		F(0.25, Fwd) > F(0.6, Fwd));
+	// Degenerate axis -> isotropic 1.0.
+	FChargeGeometry GZero; GZero.Shape = EChargeShape::Shaped; GZero.AspectRatio = 0.4;
+	GZero.AxisDirection = FVector::ZeroVector;
+	TestNearlyEqual(TEXT("zero axis -> 1"), UExplosionMathLibrary::GetChargeShapeFactor(GZero, Fwd), 1.0, 1e-9);
+	return true;
+}
+
+// Phase 5 Step 1 -- directional overpressure DAMAGE fraction reuses the same energy-conserving P2 shape
+// factor as the throw, clamped to [0,1]. Side (broadside) > axial for a rod; sphere/degenerate unchanged.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_DirectionalDamageFraction,
+	"RealisticExplosions.Math.Charge.DirectionalDamageFraction", RX_TEST_FLAGS)
+bool FRX_DirectionalDamageFraction::RunTest(const FString&)
+{
+	const FVector Side(1, 0, 0), Axial(0, 0, 1);
+	auto D = [](double Base, EChargeShape Shape, double Ar, const FVector& Dir) -> double
+	{
+		FChargeGeometry G; G.Shape = Shape; G.AspectRatio = Ar; G.AxisDirection = FVector(0, 0, 1);
+		return UExplosionMathLibrary::DirectionalDamageFraction(Base, G, Dir);
+	};
+
+	// Sphere: isotropic -> base fraction unchanged in every direction.
+	TestNearlyEqual(TEXT("sphere side==base"), D(0.5, EChargeShape::Sphere, 5.0, Side), 0.5, 1e-9);
+
+	// Cylinder rod L/D=3: side (broadside) fraction > base > axial fraction.
+	const double cs = D(0.5, EChargeShape::Cylinder, 3.0, Side);
+	const double ca = D(0.5, EChargeShape::Cylinder, 3.0, Axial);
+	TestTrue(*FString::Printf(TEXT("cyl side>base>axial (%.3f, %.3f)"), cs, ca), cs > 0.5 && ca < 0.5);
+
+	// Clamp: a near-max base on the strong lobe saturates at 1.0 (stays a valid fraction).
+	TestNearlyEqual(TEXT("strong lobe clamps to 1"), D(0.95, EChargeShape::Cylinder, 5.0, Side), 1.0, 1e-9);
+
+	// Degenerate receiver -> shape factor 1 -> base returned unchanged.
+	TestNearlyEqual(TEXT("zero dir == base"), D(0.5, EChargeShape::Cylinder, 3.0, FVector::ZeroVector), 0.5, 1e-9);
+	return true;
+}
+
+// Phase 5 Step 2 -- acoustic-source elongation E = sigma_par/sigma_perp: a rod cylinder is a prolate
+// LINE source (E>1), a disc/plate an oblate DISC (E<1), a sphere isotropic (E=1); clamped to a compact
+// range. Mirrors the GetChargeShapeFactor L/D sign flip.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ChargeSourceElongation,
+	"RealisticExplosions.Math.Charge.ChargeSourceElongation", RX_TEST_FLAGS)
+bool FRX_ChargeSourceElongation::RunTest(const FString&)
+{
+	auto E = [](EChargeShape Shape, double Ar) -> double
+	{
+		FChargeGeometry G; G.Shape = Shape; G.AspectRatio = Ar; G.AxisDirection = FVector(0, 0, 1);
+		return UExplosionMathLibrary::GetChargeSourceElongation(G);
+	};
+	// Sphere / Shaped: isotropic source (E == 1).
+	TestNearlyEqual(TEXT("sphere E==1"), E(EChargeShape::Sphere, 5.0), 1.0, 1e-9);
+	TestNearlyEqual(TEXT("shaped E==1"), E(EChargeShape::Shaped, 5.0), 1.0, 1e-9);
+	// Cylinder rod L/D=2 -> prolate line (E>1, == L/D within the clamp range).
+	TestTrue(TEXT("cyl rod E>1"), E(EChargeShape::Cylinder, 2.0) > 1.0);
+	TestNearlyEqual(TEXT("cyl E == L/D in range"), E(EChargeShape::Cylinder, 2.0), 2.0, 1e-9);
+	// Cylinder disc L/D=0.5 -> oblate (E<1) -- the sign flip.
+	TestTrue(TEXT("cyl disc E<1"), E(EChargeShape::Cylinder, 0.5) < 1.0);
+	// Plate aspect=3 -> oblate/disc (E<1, flattened along the normal).
+	TestTrue(TEXT("plate E<1"), E(EChargeShape::Plate, 3.0) < 1.0);
+	// Clamp: a very long rod saturates prolate, a very flat plate saturates oblate (both finite/positive).
+	const double eLong = E(EChargeShape::Cylinder, 100.0);
+	const double eFlat = E(EChargeShape::Plate, 100.0);
+	TestTrue(*FString::Printf(TEXT("clamped finite (long %.3g, flat %.3g)"), eLong, eFlat),
+		eLong > 1.0 && eLong <= 3.0 && eFlat > 0.0 && eFlat < 1.0);
 	return true;
 }
 
@@ -1185,6 +1278,59 @@ bool FRX_Calibration_ImpulseMomentumScaling::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_GCChunk_DirectionalLaunchVelocity,
+	"RealisticExplosions.Solver.GCChunk_DirectionalLaunchVelocity", RX_TEST_FLAGS)
+bool FRX_GCChunk_DirectionalLaunchVelocity::RunTest(const FString&)
+{
+	// Phase 5 Step 3 -- per-chunk GC launch is DIRECTIONAL: a chunk flies along its OWN radial direction
+	// with magnitude i+(Z)*VelocityGain/mass scaled by the charge-shape factor. For a +X-axis rod a
+	// BROADSIDE chunk (+Y) outruns an END-ON chunk (+X) at equal radius; a sphere is uniform.
+	using S = UExplosionSolverComponent;
+	const FVector Det(0, 0, 0);
+	const double W = 1.0, gain = 1.0, m = 10.0, Rcm = 200.0;   // detonation at origin; chunks at 2 m
+	const EBlastGeometry G = EBlastGeometry::FreeAir;
+	const FVector Side(Rcm, 0, 0), Broad(0, Rcm, 0), Above(0, 0, Rcm);
+
+	FChargeGeometry Rod;  Rod.Shape = EChargeShape::Cylinder; Rod.AspectRatio = 3.0; Rod.AxisDirection = FVector(1, 0, 0);
+	FChargeGeometry Ball; // default Sphere
+
+	// Rod axis +X: broadside (+Y) launches faster than end-on (+X) at equal radius.
+	const FVector VBroad = S::ComputeDirectionalChunkLaunchVelocity(Broad, Det, W, G, gain, m, Rod);
+	const FVector VAxial = S::ComputeDirectionalChunkLaunchVelocity(Side,  Det, W, G, gain, m, Rod);
+	TestTrue(*FString::Printf(TEXT("rod broadside > end-on (|v| %.3g vs %.3g)"), VBroad.Size(), VAxial.Size()),
+		VBroad.Size() > VAxial.Size() && VAxial.Size() > 0.0);
+
+	// Velocity points radially outward (parallel to the chunk's direction from the detonation).
+	TestTrue(TEXT("broadside v is radial (+Y)"), (VBroad.GetSafeNormal() | Broad.GetSafeNormal()) > 0.999);
+
+	// Sphere: uniform speed in every direction.
+	const FVector SBroad = S::ComputeDirectionalChunkLaunchVelocity(Broad, Det, W, G, gain, m, Ball);
+	const FVector SAxial = S::ComputeDirectionalChunkLaunchVelocity(Side,  Det, W, G, gain, m, Ball);
+	const FVector SUp    = S::ComputeDirectionalChunkLaunchVelocity(Above, Det, W, G, gain, m, Ball);
+	TestNearlyEqual(TEXT("sphere broadside == axial"), SBroad.Size(), SAxial.Size(), SAxial.Size() * 1e-6);
+	TestNearlyEqual(TEXT("sphere axial == up"),        SAxial.Size(), SUp.Size(),    SUp.Size()    * 1e-6);
+
+	// Scales linearly with VelocityGain, inversely with chunk mass.
+	TestNearlyEqual(TEXT("|v| linear in VelocityGain"),
+		S::ComputeDirectionalChunkLaunchVelocity(Side, Det, W, G, 2.0 * gain, m, Ball).Size(),
+		2.0 * SAxial.Size(), SAxial.Size() * 1e-6);
+	TestNearlyEqual(TEXT("|v| inverse in mass"),
+		S::ComputeDirectionalChunkLaunchVelocity(Side, Det, W, G, gain, 2.0 * m, Ball).Size(),
+		0.5 * SAxial.Size(), SAxial.Size() * 1e-6);
+
+	// Decreases with distance (tracks i+).
+	const double vNear = S::ComputeDirectionalChunkLaunchVelocity(FVector(100,  0, 0), Det, W, G, gain, m, Ball).Size();
+	const double vFar  = S::ComputeDirectionalChunkLaunchVelocity(FVector(1000, 0, 0), Det, W, G, gain, m, Ball).Size();
+	TestTrue(TEXT("|v| decreases with distance"), vNear > vFar && vFar > 0.0);
+
+	// Defensive: zero mass and chunk-at-detonation -> ZeroVector.
+	TestTrue(TEXT("zero mass -> 0"),
+		S::ComputeDirectionalChunkLaunchVelocity(Side, Det, W, G, gain, 0.0, Ball).IsNearlyZero());
+	TestTrue(TEXT("chunk at detonation -> 0"),
+		S::ComputeDirectionalChunkLaunchVelocity(Det, Det, W, G, gain, m, Ball).IsNearlyZero());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_PathB_RigidBodyImpulseMomentum,
 	"RealisticExplosions.Solver.PathB_RigidBodyImpulseMomentum", RX_TEST_FLAGS)
 bool FRX_PathB_RigidBodyImpulseMomentum::RunTest(const FString&)
@@ -1934,6 +2080,58 @@ bool FRX_FDTD_SphericalSymmetry3D::RunTest(const FString&)
 	const float Dev  = FMath::Max3(FMath::Abs(Px - Mean), FMath::Abs(Py - Mean), FMath::Abs(Pz - Mean));
 	TestTrue(*FString::Printf(TEXT("isotropic: max axial deviation %.2f%% (X=%.4g Y=%.4g Z=%.4g)"),
 		(Mean > 0.0f ? 100.0f * Dev / Mean : 0.0f), Px, Py, Pz), Dev <= 0.05f * Mean);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_DirectionalSource,
+	"RealisticExplosions.Voxel.FDTD_DirectionalSource", RX_TEST_FLAGS)
+bool FRX_FDTD_DirectionalSource::RunTest(const FString&)
+{
+	// Phase 5 Step 2 -- a DIRECTIONAL acoustic source (a LINE/DISC ellipsoidal blob per the charge
+	// geometry) radiates ANISOTROPICALLY: a rod cylinder (L/D=3, axis +X) injected as a LINE along +X
+	// radiates BROADSIDE-strong -- the +Y probe sees MORE pressure than the end-on +X probe at equal
+	// radius; a Sphere stays ISOTROPIC (control). 2D slice (cheap; large R for a clean far field). Drives
+	// the full production path: AdvanceBlast -> ChargeShape -> GetChargeSourceElongation -> AddSoftSourceEllipsoid.
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 1.0;
+	const FIntVector Center(64, 64, 0);
+	const int32 R = 40;          // far field: R >> the ~9-cell source half-extent -> clean directivity
+	const int32 Steps = 160;     // wave reaches R (~4 m, ~139 steps) before any edge reflection returns
+
+	auto BroadsideVsAxial = [&](const FChargeGeometry& Shape, float& OutBroad, float& OutAxial)
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 10.0, 128, 128, 1);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+		OutBroad = 0.0f; OutAxial = 0.0f;
+		for (int32 n = 1; n <= Steps; ++n)
+		{
+			AdvanceBlast(S, Center, W, EBlastGeometry::FreeAir, n * S.dt_s,
+				FIntVector(-1, -1, -1), nullptr, nullptr, Shape);
+			OutBroad = FMath::Max(OutBroad, FMath::Abs(S.SamplePressure(64, 64 + R, 0)));  // +Y broadside
+			OutAxial = FMath::Max(OutAxial, FMath::Abs(S.SamplePressure(64 + R, 64, 0)));  // +X end-on
+		}
+	};
+
+	FChargeGeometry Rod;  Rod.Shape = EChargeShape::Cylinder; Rod.AspectRatio = 3.0; Rod.AxisDirection = FVector(1, 0, 0);
+	FChargeGeometry Ball; // default Sphere
+	float RodB, RodA, BallB, BallA;
+	BroadsideVsAxial(Rod,  RodB,  RodA);
+	BroadsideVsAxial(Ball, BallB, BallA);
+
+	const float RodRatio  = (RodA  > 0.0f) ? RodB  / RodA  : 0.0f;
+	const float BallRatio = (BallA > 0.0f) ? BallB / BallA : 0.0f;
+	AddInfo(FString::Printf(TEXT("rod broadside/axial = %.3f (B=%.3g A=%.3g); sphere = %.3f (B=%.3g A=%.3g)"),
+		RodRatio, RodB, RodA, BallRatio, BallB, BallA));
+
+	TestTrue(*FString::Printf(TEXT("all probes got signal (rod %.3g/%.3g, ball %.3g/%.3g)"),
+		RodB, RodA, BallB, BallA), RodB > 1.0e-4f && RodA > 1.0e-4f && BallB > 1.0e-4f && BallA > 1.0e-4f);
+
+	// Rod cylinder: the LINE source radiates broadside-strong -> +Y exceeds +X.
+	TestTrue(*FString::Printf(TEXT("rod broadside > axial (ratio %.3f)"), RodRatio), RodB > 1.15f * RodA);
+
+	// Sphere control: isotropic source -> broadside ~ axial.
+	TestTrue(*FString::Printf(TEXT("sphere isotropic (ratio %.3f)"), BallRatio),
+		FMath::Abs(BallB - BallA) <= 0.1f * BallB);
 	return true;
 }
 

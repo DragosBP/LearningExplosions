@@ -103,6 +103,18 @@ public:
 	                                      EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg);
 
 	/**
+	 * Phase 5 Step 3 -- DIRECTIONAL per-chunk launch velocity (cm/s) for a crumbled GC fragment: the
+	 * chunk flies along its OWN radial direction Dir = normalize(ChunkWorldPos - DetonationLocation),
+	 * with the impulse-momentum magnitude ComputeRadialImpulseStrength(R_chunk)/ChunkMass scaled by the
+	 * SAME energy-conserving charge-shape factor used by the rigid-body throw + Step-1 damage. Broadside
+	 * chunks outrun end-on chunks for a rod; sphere -> factor 1 -> the (now per-chunk-R) uniform throw.
+	 * Returns ZeroVector for a degenerate direction / non-positive mass. See AD-23 / formula (R).
+	 */
+	static FVector ComputeDirectionalChunkLaunchVelocity(const FVector& ChunkWorldPos,
+		const FVector& DetonationLocation, double ChargeMass_kgTNT, EBlastGeometry Geometry,
+		double VelocityGain, double ChunkMass_kg, const FChargeGeometry& ChargeShape);
+
+	/**
 	 * Phase 2D fix -- inward (suction / "implosion") specific-impulse magnitude for Path B, applied
 	 * INWARD once the positive phase ends. Returned as a fixed FRACTION of the outward impulse
 	 * (SuctionImpulseFraction * ComputeRadialImpulseStrength) so it shares the incident basis and is
@@ -313,11 +325,16 @@ private:
 	TMap<TWeakObjectPtr<UPrimitiveComponent>, uint8> BodyImpulseStage;
 
 	/**
-	 * Phase 2 Step 7b -- GCs crumbled on the PREVIOUS tick, awaiting their radial launch impulse.
-	 * The impulse is deferred one tick because Chaos applies the impulse field before the cluster
-	 * release in the same physics step, so a same-tick impulse hits the still-clustered body. By the
-	 * next tick the chunks are free particles and the impulse reaches them. Reset per Detonate.
+	 * Phase 5 Step 3 -- chunks freed by CrumbleActiveClusters (collected from the break events), awaiting
+	 * their PER-CHUNK directional launch on the NEXT tick. Deferred one tick for the same reason as the
+	 * old whole-GC impulse (Chaos releases the cluster after the field in the shared physics step). The
+	 * TWeakObjectPtr means no UPROPERTY is needed; a GC destroyed in between is skipped. Reset per Detonate.
 	 */
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<UGeometryCollectionComponent>> PendingLaunchGCs;
+	struct FPendingChunkLaunch
+	{
+		TWeakObjectPtr<UGeometryCollectionComponent> GC;
+		int32   Bone     = INDEX_NONE;
+		FVector Location = FVector::ZeroVector;   // world, captured at break (one-tick drift negligible)
+	};
+	TArray<FPendingChunkLaunch> PendingChunkLaunches;
 };

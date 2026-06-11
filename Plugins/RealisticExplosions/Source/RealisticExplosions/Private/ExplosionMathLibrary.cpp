@@ -184,6 +184,20 @@ namespace
 	// Sci. Reports 13, 2023; Zhao et al. 2021); plates differ broadside vs edge-on by ~3x (UFC 3-340-02).
 	constexpr double GMAX_CYL   = 0.9;   // side/axial -> ~2x at L/D=3, saturating ~3.25x for long rods
 	constexpr double GMAX_PLATE = 1.2;   // normal/edge -> up to ~3x at high aspect
+
+	// Phase 5 Step 2 -- acoustic-source elongation E = sigma_par/sigma_perp, clamped so the ellipsoidal
+	// FDTD source stays a few cells (well-resolved, not spanning a coarse grid). E>1 prolate/line (rod),
+	// E<1 oblate/disc (plate). Bounds picked for clear-but-compact directivity on the test/preview grids.
+	constexpr double MIN_SRC_E = 0.5;   // most-oblate disc (plate)
+	constexpr double MAX_SRC_E = 2.5;   // most-prolate line (long rod)
+
+	// Phase 5 Step 4 -- shaped-charge forward JET, modeled as a von Mises-Fisher angular lobe of
+	// concentration kappa (the spherical analog of a Gaussian; its spherical mean is EXACTLY 1, so it is
+	// energy-conserving like the P2 shapes). kappa = 1/(cone half-angle)^2: a tighter cone -> a sharper,
+	// stronger forward jet, clamped. Sources: Birkhoff/MacDougall/Pugh/Taylor (1948) J.Appl.Phys.19;
+	// Walters & Zukas "Fundamentals of Shaped Charges"; von Mises-Fisher distribution -- Fisher (1953).
+	constexpr double JET_K_MIN = 0.5;    // widest cone -> mild forward bias
+	constexpr double JET_K_MAX = 20.0;   // tightest cone -> ~40x forward (caps the exp)
 }
 
 double UExplosionMathLibrary::GetChargeShapeFactor(const FChargeGeometry& Geometry, FVector ReceiverDirectionFromCharge)
@@ -218,14 +232,49 @@ double UExplosionMathLibrary::GetChargeShapeFactor(const FChargeGeometry& Geomet
 		// Plate face-NORMAL (= AxisDirection) is strong -> negative Q (polar lobe). Aspect 1 = isotropic.
 		Quad = -FMath::Clamp(GMAX_PLATE * (1.0 - 1.0 / FMath::Max(Ar, 1.0)), 0.0, GMAX_PLATE);
 		break;
+	case EChargeShape::Shaped:
+	{
+		// Munroe-effect forward JET: energy concentrated along +Axis (the cone/liner axis). A von Mises-
+		// Fisher lobe f = kappa*exp(kappa*cos)/sinh(kappa); its spherical mean is EXACTLY 1, so the jet
+		// REDISTRIBUTES the blast strongly forward without adding energy (like the P2 shapes). Unlike the
+		// symmetric P2 lobe this is FRONT/BACK ASYMMETRIC: forward >> backward. kappa from the cone
+		// half-angle (Ar, rad): tighter cone -> sharper jet. (Sources in the JET_K_* note above.)
+		const double Kappa = FMath::Clamp(1.0 / FMath::Max(Ar * Ar, KINDA_SMALL_NUMBER), JET_K_MIN, JET_K_MAX);
+		return Kappa * FMath::Exp(Kappa * Dot) / FMath::Sinh(Kappa);
+	}
 	case EChargeShape::Sphere:
-	case EChargeShape::Shaped:   // focused-jet regime is different physics -> Phase 5; isotropic for now
 	default:
 		return 1.0;
 	}
 
 	// Floor keeps axial/edge loading positive at extreme aspect (the P2 term can drive f negative).
 	return FMath::Max(1.0 + Quad * (Sin2 - 2.0 / 3.0), 0.05);
+}
+
+double UExplosionMathLibrary::DirectionalDamageFraction(double BaseFraction, const FChargeGeometry& Geometry,
+                                                        FVector ReceiverDirectionFromCharge)
+{
+	// Same energy-conserving P2 shape factor that steers the throw, applied to the [0,1] damage fraction;
+	// clamp back to a valid fraction (caps the strong lobe at full damage). Sphere/degenerate -> unchanged.
+	return FMath::Clamp(BaseFraction * GetChargeShapeFactor(Geometry, ReceiverDirectionFromCharge), 0.0, 1.0);
+}
+
+double UExplosionMathLibrary::GetChargeSourceElongation(const FChargeGeometry& Geometry)
+{
+	// E = sigma_parallel / sigma_perp for the in-grid FDTD source ellipsoid. Cylinder -> E = L/D (prolate
+	// line for a rod, oblate disc for L/D<1, the same sign flip as GetChargeShapeFactor). Plate -> oblate
+	// along its normal (E = 1 / aspect). Sphere / Shaped -> isotropic (E = 1). See header for sources.
+	switch (Geometry.Shape)
+	{
+	case EChargeShape::Cylinder:
+		return FMath::Clamp(Geometry.AspectRatio, MIN_SRC_E, MAX_SRC_E);
+	case EChargeShape::Plate:
+		return FMath::Clamp(1.0 / FMath::Max(Geometry.AspectRatio, 1.0), MIN_SRC_E, MAX_SRC_E);
+	case EChargeShape::Sphere:
+	case EChargeShape::Shaped:
+	default:
+		return 1.0;
+	}
 }
 
 // ===== Scaled distance & arrival =====

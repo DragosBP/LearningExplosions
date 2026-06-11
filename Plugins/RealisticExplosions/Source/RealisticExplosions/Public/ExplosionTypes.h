@@ -104,7 +104,7 @@ enum class EChargeShape : uint8
 	Sphere     UMETA(DisplayName = "Sphere (default, fully modeled)"),
 	Cylinder   UMETA(DisplayName = "Cylinder (directional - implemented in Phase 4)"),
 	Plate      UMETA(DisplayName = "Plate (directional - implemented in Phase 4)"),
-	Shaped     UMETA(DisplayName = "Shaped charge (focused jet - Phase 5 stretch)")
+	Shaped     UMETA(DisplayName = "Shaped charge (Munroe-effect forward jet)")
 };
 
 USTRUCT(BlueprintType)
