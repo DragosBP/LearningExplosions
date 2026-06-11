@@ -1,6 +1,8 @@
 #include "ExplosionLabSubsystem.h"
 
 #include "ExplosionEpicenter.h"
+#include "ExplosionAcousticSolverComponent.h"   // Phase 5 Step 5b -- acoustic-lead clustering
+#include "ExplosionLabDeveloperSettings.h"      // Phase 5 Step 5b -- cluster radius/window
 #include "Engine/GameInstance.h"
 #include "Engine/Engine.h"        // GetWorldFromContextObject
 #include "Engine/World.h"
@@ -48,6 +50,83 @@ int32 UExplosionLabSubsystem::GetActiveExplosionCount() const
 		}
 	}
 	return Count;
+}
+
+// ----- Phase 5 Step 5b: multi-blast acoustic clustering -----
+
+void UExplosionLabSubsystem::RegisterAcousticLead(UExplosionAcousticSolverComponent* Comp, const FVector& Pos)
+{
+	if (!Comp)
+	{
+		return;
+	}
+	double Now = 0.0;
+	if (const UGameInstance* GI = GetGameInstance())
+	{
+		if (const UWorld* W = GI->GetWorld()) { Now = W->GetTimeSeconds(); }
+	}
+	// Idempotent: refresh an existing lead's position + time (e.g. when its cluster grows on a join).
+	for (FAcousticLead& L : AcousticLeads)
+	{
+		if (L.Comp.Get() == Comp) { L.Pos = Pos; L.Time_s = Now; return; }
+	}
+	FAcousticLead Lead;
+	Lead.Comp   = Comp;
+	Lead.Pos    = Pos;
+	Lead.Time_s = Now;
+	AcousticLeads.Add(Lead);
+}
+
+void UExplosionLabSubsystem::UnregisterAcousticLead(UExplosionAcousticSolverComponent* Comp)
+{
+	AcousticLeads.RemoveAll([Comp](const FAcousticLead& L)
+	{
+		return !L.Comp.IsValid() || L.Comp.Get() == Comp;
+	});
+}
+
+UExplosionAcousticSolverComponent* UExplosionLabSubsystem::FindJoinableLead(const FVector& Pos) const
+{
+	const UExplosionLabDeveloperSettings* Settings = UExplosionLabDeveloperSettings::Get();
+	const double Radius_cm = Settings->AcousticClusterRadius_m * 100.0;   // m -> cm (world units)
+	const double Window_s  = Settings->AcousticClusterWindow_s;
+	const double R2        = Radius_cm * Radius_cm;
+	double Now = 0.0;
+	if (const UGameInstance* GI = GetGameInstance())
+	{
+		if (const UWorld* W = GI->GetWorld()) { Now = W->GetTimeSeconds(); }
+	}
+	UExplosionAcousticSolverComponent* Best = nullptr;
+	double BestTime = -1.0;
+	for (const FAcousticLead& L : AcousticLeads)
+	{
+		UExplosionAcousticSolverComponent* C = L.Comp.Get();
+		if (!C || (Now - L.Time_s) > Window_s)
+		{
+			continue;   // stale lead, or it detonated too long ago to be "near-simultaneous"
+		}
+		if (FVector::DistSquared(L.Pos, Pos) <= R2 && L.Time_s > BestTime)
+		{
+			BestTime = L.Time_s;
+			Best     = C;
+		}
+	}
+	return Best;
+}
+
+bool UExplosionLabSubsystem::IsPointInActiveAcousticGrid(const FVector& WorldPos) const
+{
+	for (const FAcousticLead& L : AcousticLeads)
+	{
+		if (const UExplosionAcousticSolverComponent* C = L.Comp.Get())
+		{
+			if (C->IsActiveAndContains(WorldPos))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void UExplosionLabSubsystem::PushPerfSample(const FExplosionPerfSample& Sample)

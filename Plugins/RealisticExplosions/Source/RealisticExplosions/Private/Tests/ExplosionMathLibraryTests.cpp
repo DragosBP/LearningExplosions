@@ -4,6 +4,7 @@
 #include "ExplosionMathLibrary.h"
 #include "ExplosionProfile.h"
 #include "ExplosionSolverComponent.h"
+#include "ExplosionAcousticSolverComponent.h"   // Phase 5 Step 5b -- ComputeSharedGridBounds
 #include "ExplosionTypes.h"
 #include "Voxel/ExplosionVoxelGrid.h"     // Phase 3 Step 1
 #include "Voxel/AcousticFDTDSolver.h"     // Phase 3 Step 2
@@ -1874,6 +1875,149 @@ bool FRX_FDTD_BlastEvolutionStable::RunTest(const FString&)
 	}
 	TestTrue(*FString::Printf(TEXT("probe registered the wave (max=%.3g)"), ProbeMax), ProbeMax > 1.0e-3f);
 	TestTrue(TEXT("solver advanced"), S.StepCount > 0);
+	return true;
+}
+
+// ===========================================================================
+// Phase 5 Step 5a -- multi-source superposition (the multi-blast shared-grid core)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_MultiSourceSuperposition,
+	"RealisticExplosions.Voxel.FDTD_MultiSourceSuperposition", RX_TEST_FLAGS)
+bool FRX_FDTD_MultiSourceSuperposition::RunTest(const FString&)
+{
+	// Two EQUAL sources symmetric about a midpoint probe, injected into ONE grid. The soft source is
+	// additive (linear acoustics), so the two waves reach the midpoint together and SUM: the peak there
+	// is ~2x a single source. This is the linear superposition the multi-blast shared grid needs.
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 1.0;
+
+	// 1D grid (101 cells, dx = 25 cm). Sources at i=25 and i=75; probe the MIDPOINT i=50 (equidistant).
+	// T=0.035 s is long enough for the direct waves to reach + crest at the midpoint (~step 50) but short
+	// of any edge reflection returning there (~step 150), so the peak is the clean direct superposition.
+	auto PeakAtMidpoint = [&](bool bSecondSource) -> float
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 25.0, 101, 1, 1);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+		TArray<FBlastSource> Sources;
+		Sources.Add(FBlastSource{ FIntVector(25, 0, 0), W, EBlastGeometry::FreeAir, FChargeGeometry() });
+		if (bSecondSource)
+		{
+			Sources.Add(FBlastSource{ FIntVector(75, 0, 0), W, EBlastGeometry::FreeAir, FChargeGeometry() });
+		}
+		TArray<float> Probe;
+		AdvanceBlast(S, Sources, 0.035, FIntVector(50, 0, 0), &Probe);
+		float Peak = 0.0f;
+		for (const float P : Probe) { Peak = FMath::Max(Peak, FMath::Abs(P)); }
+		return Peak;
+	};
+
+	const float PeakOne = PeakAtMidpoint(false);
+	const float PeakTwo = PeakAtMidpoint(true);
+	TestTrue(*FString::Printf(TEXT("single source reaches the midpoint (%.3g)"), PeakOne), PeakOne > 1.0e-3f);
+	// Symmetric equal sources -> the midpoint sees ~2x (clean linear superposition).
+	const float Ratio = (PeakOne > 0.0f) ? PeakTwo / PeakOne : 0.0f;
+	TestTrue(*FString::Printf(TEXT("two sources superpose ~2x at the midpoint (ratio %.3f)"), Ratio),
+		Ratio > 1.8f && Ratio < 2.2f);
+	return true;
+}
+
+// ===========================================================================
+// Phase 5 Step 6 -- nonlinear shock-on-shock (overlapping shocks amplify)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_FDTD_NonlinearAmplification,
+	"RealisticExplosions.Voxel.FDTD_NonlinearAmplification", RX_TEST_FLAGS)
+bool FRX_FDTD_NonlinearAmplification::RunTest(const FString&)
+{
+	// With the weakly-nonlinear term ON, two overlapping STRONG shocks AMPLIFY beyond the linear 2x sum:
+	// the high-pressure overlap stiffens -> propagates faster -> steepens + reinforces (Mach-stem
+	// behaviour). With it OFF the solver is linear (the 5a result). Also checks the field stays finite.
+	using namespace UE::RealisticExplosions::Voxel;
+	const double c = 343.0, rho = 1.225, W = 50.0;   // big charge -> overpressure ~ P0, so nonlinearity bites
+
+	auto PeakAtMidpoint = [&](bool bNonlinear) -> float
+	{
+		FExplosionVoxelGrid G; G.Init(FVector::ZeroVector, 25.0, 101, 1, 1);
+		FAcousticFDTDSolver S; S.Init(G, rho, c, 0.5);
+		S.SetNonlinear(bNonlinear, 0.8);   // MODERATE: too strong over-steepens into a grid-scale shock that
+		                                   // the FDTD dissipates, so the peak REDUCES (non-monotonic).
+		TArray<FBlastSource> Sources;
+		Sources.Add(FBlastSource{ FIntVector(25, 0, 0), W, EBlastGeometry::FreeAir, FChargeGeometry() });
+		Sources.Add(FBlastSource{ FIntVector(75, 0, 0), W, EBlastGeometry::FreeAir, FChargeGeometry() });
+		TArray<float> Probe;
+		AdvanceBlast(S, Sources, 0.035, FIntVector(50, 0, 0), &Probe);
+		float Peak = 0.0f;
+		for (const float P : Probe) { Peak = FMath::Max(Peak, FMath::Abs(P)); }
+		return Peak;
+	};
+
+	const float LinPeak = PeakAtMidpoint(false);
+	const float NlPeak  = PeakAtMidpoint(true);
+	TestTrue(*FString::Printf(TEXT("linear overlap finite + non-zero (%.3g)"), LinPeak),
+		FMath::IsFinite(LinPeak) && LinPeak > 0.0f);
+	// The overlap AMPLIFIES beyond linear -- the shock-on-shock TENDENCY (the payoff of the shared grid).
+	// A clamped, weakly-nonlinear acoustic FDTD on a coarse grid gives a MODEST margin (numerical
+	// dissipation caps it; full Mach-stem magnitude needs a shock-capturing scheme). The printed ratio
+	// shows the actual amplification.
+	TestTrue(*FString::Printf(TEXT("nonlinear amplifies the overlap (%.5g > %.5g, ratio %.4f)"),
+		NlPeak, LinPeak, (LinPeak > 0.0f ? NlPeak / LinPeak : 0.0f)),
+		NlPeak > LinPeak * 1.003f);
+	// Clamped stiffness -> the field stays finite (CFL-stable), no blow-up.
+	TestTrue(*FString::Printf(TEXT("nonlinear field stays finite/stable (%.3g)"), NlPeak),
+		FMath::IsFinite(NlPeak) && NlPeak < 1.0e12f);
+	return true;
+}
+
+// ===========================================================================
+// Phase 5 Step 5b -- shared-grid spanning bounds (multi-blast clustering)
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_SharedGrid_ClusterBounds,
+	"RealisticExplosions.Voxel.SharedGrid_ClusterBounds", RX_TEST_FLAGS)
+bool FRX_SharedGrid_ClusterBounds::RunTest(const FString&)
+{
+	// The shared acoustic grid must span ALL clustered source positions, padded by the per-blast margin.
+	using S = UExplosionAcousticSolverComponent;
+	const double Margin = 500.0;   // cm
+
+	// Single source -> centre = the source, half-extent = the margin (a normal single-blast grid).
+	{
+		const FVector P[] = { FVector(123.0, -45.0, 7.0) };
+		FVector C = FVector::ZeroVector; double H = 0.0;
+		S::ComputeSharedGridBounds(MakeArrayView(P), Margin, C, H);
+		TestTrue(TEXT("1 src centre==src"),   C.Equals(P[0], 1e-6));
+		TestEqual(TEXT("1 src half==margin"), H, Margin, 1e-6);
+	}
+	// Two sources on X -> centre at the midpoint, half-extent = half-separation + margin; box covers both.
+	{
+		const FVector P[] = { FVector(-300.0, 0.0, 0.0), FVector(300.0, 0.0, 0.0) };
+		FVector C = FVector::ZeroVector; double H = 0.0;
+		S::ComputeSharedGridBounds(MakeArrayView(P), Margin, C, H);
+		TestTrue(TEXT("2 src centre==midpoint"),    C.Equals(FVector::ZeroVector, 1e-6));
+		TestEqual(TEXT("2 src half==sep/2+margin"), H, 300.0 + Margin, 1e-6);
+		TestTrue(TEXT("2 src box covers both"),     (C.X - H) <= -300.0 && (C.X + H) >= 300.0);
+	}
+	// A spread set -> the box covers every source.
+	{
+		const FVector P[] = { FVector(0,0,0), FVector(800,0,0), FVector(0,600,0), FVector(0,0,-400) };
+		FVector C = FVector::ZeroVector; double H = 0.0;
+		S::ComputeSharedGridBounds(MakeArrayView(P), Margin, C, H);
+		for (const FVector& Q : P)
+		{
+			TestTrue(*FString::Printf(TEXT("spread covers (%.0f,%.0f,%.0f)"), Q.X, Q.Y, Q.Z),
+				FMath::Abs(Q.X - C.X) <= H + 1e-6 &&
+				FMath::Abs(Q.Y - C.Y) <= H + 1e-6 &&
+				FMath::Abs(Q.Z - C.Z) <= H + 1e-6);
+		}
+	}
+	// Empty -> origin + margin (no crash).
+	{
+		FVector C(9, 9, 9); double H = -1.0;
+		S::ComputeSharedGridBounds(TArrayView<const FVector>(), Margin, C, H);
+		TestTrue(TEXT("empty centre==0"),    C.Equals(FVector::ZeroVector, 1e-6));
+		TestEqual(TEXT("empty half==margin"), H, Margin, 1e-6);
+	}
 	return true;
 }
 

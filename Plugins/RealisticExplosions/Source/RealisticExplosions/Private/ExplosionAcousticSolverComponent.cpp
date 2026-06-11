@@ -32,17 +32,14 @@
 class FAcousticFDTDWorker : public FRunnable
 {
 public:
-	FAcousticFDTDWorker(FAcousticFDTDSolver* InSolver, const FIntVector& InSourceCell,
-		double InChargeMass_kgTNT, EBlastGeometry InGeometry, double InMaxDuration_s,
-		const FIntVector& InProbeCell, bool bInAccumulateImpulse, const FChargeGeometry& InChargeShape)
+	FAcousticFDTDWorker(FAcousticFDTDSolver* InSolver,
+		const TArray<UE::RealisticExplosions::Voxel::FBlastSource>& InSources, double InMaxDuration_s,
+		const FIntVector& InProbeCell, bool bInAccumulateImpulse)
 		: Solver(InSolver)
-		, SourceCell(InSourceCell)
-		, ChargeMass_kgTNT(InChargeMass_kgTNT)
-		, Geometry(InGeometry)
+		, Sources(InSources)
 		, MaxDuration_s(InMaxDuration_s)
 		, ProbeCell(InProbeCell)
 		, bAccumulateImpulse(bInAccumulateImpulse)
-		, ChargeShape(InChargeShape)
 	{}
 
 	virtual uint32 Run() override
@@ -66,9 +63,8 @@ public:
 				// Advance a bounded slice (<= 5 ms sim) then publish, so the game thread sees progress.
 				const double SliceTarget = FMath::Min(Target, SimT + 0.005);
 				const double ComputeT0 = FPlatformTime::Seconds();   // Step 6 -- voxel-FDTD timing
-				UE::RealisticExplosions::Voxel::AdvanceBlast(*Solver, SourceCell, ChargeMass_kgTNT,
-					Geometry, SliceTarget, ProbeCell, &ProbeHistory,
-					bAccumulateImpulse ? &ImpulseAccum : nullptr, ChargeShape);
+				UE::RealisticExplosions::Voxel::AdvanceBlast(*Solver, Sources, SliceTarget, ProbeCell,
+					&ProbeHistory, bAccumulateImpulse ? &ImpulseAccum : nullptr);
 				TotalComputeSeconds += FPlatformTime::Seconds() - ComputeT0;
 				Publish();
 			}
@@ -150,18 +146,15 @@ private:
 	}
 
 	FAcousticFDTDSolver* Solver = nullptr;
-	FIntVector SourceCell;
-	double ChargeMass_kgTNT = 1.0;
-	EBlastGeometry Geometry = EBlastGeometry::FreeAir;
+	// Phase 5 Step 5a -- one or MANY injected sources (the shared grid superposes them); single-blast = 1.
+	TArray<UE::RealisticExplosions::Voxel::FBlastSource> Sources;
 	double MaxDuration_s = 0.5;
 
 	FIntVector          ProbeCell{ -1, -1, -1 };   // Step 8b -- probe cell (out of bounds = no recording)
 	TArray<float>       ProbeHistory;              // worker-thread accumulator (dt resolution)
 
 	bool                bAccumulateImpulse = false;   // Phase 2D -- integrate the per-cell impulse field
-	TArray<FVector3f>   ImpulseAccum;                 // worker-thread accumulator: integral (-grad p) dt
-
-	FChargeGeometry     ChargeShape;                  // Phase 5 Step 2 -- directional source weighting (Sphere default)
+	TArray<FVector3f>   ImpulseAccum;                 // worker-thread accumulator: integral (p*v)/c dt
 
 	double              TotalComputeSeconds = 0.0;    // Step 6 -- worker-thread FDTD compute time accumulator
 
@@ -198,12 +191,16 @@ void UExplosionAcousticSolverComponent::BeginPlay()
 void UExplosionAcousticSolverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	StopSolverWorker();   // abort + join before the solver/buffers are destroyed
+	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))   // Step 5b -- drop our lead slot
+	{
+		Lab->UnregisterAcousticLead(this);
+	}
 	Super::EndPlay(EndPlayReason);
 }
 
-void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
+void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center, double HalfExtent_cm)
 {
-	const double Extent_cm = GridExtent_m * 100.0;
+	const double Extent_cm = (HalfExtent_cm > 0.0) ? HalfExtent_cm : (GridExtent_m * 100.0);
 	double      dx         = FMath::Max(CellSize_cm, 1.0);
 	int32       N          = FMath::Max(1, FMath::RoundToInt((2.0 * Extent_cm) / dx));
 
@@ -238,6 +235,13 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
 	// so an open-scene blast does not echo off the invisible grid edge and ring. Internal reflectors
 	// (the ground plane below + voxelized walls) still reflect via the Solid mask -- only the box absorbs.
 	Solver.SetAbsorbingBoundaries(bOpenBoundaries);
+
+	// Phase 5 Step 6 -- weakly-nonlinear shock-on-shock (opt-in via Project Settings). Only MATTERS where
+	// pressures are high -- i.e. overlapping simultaneous blasts in the shared grid; default off = linear.
+	{
+		const UExplosionLabDeveloperSettings* Settings = UExplosionLabDeveloperSettings::Get();
+		Solver.SetNonlinear(Settings->bNonlinearShockOnShock, Settings->NonlinearStrength);
+	}
 
 	// Exclude non-structural actors from voxelization so they don't become walls: the epicenter itself
 	// and the Probe Actor marker (a WorldStatic mesh would otherwise voxelize its own cells solid,
@@ -336,18 +340,10 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	{
 		return;   // master switch off -> no voxelization / worker on this epicenter
 	}
-	StopSolverWorker();   // stop + join any prior worker BEFORE re-initialising the solver below
-
-	// Re-voxelize on EVERY detonation. BuildAndVoxelize calls Solver.Init(), which resets StepCount=0
-	// and zeroes the fields -- WITHOUT this, a second/third blast reuses the first run's StepCount, the
-	// worker loop (StepCount*dt < MaxDuration) is already satisfied, and the FDTD never re-runs ->
-	// "integrated field impulse -> 0 body(ies)". Re-voxelizing also re-centres the grid on the current
-	// detonation point and re-excludes the (now-moved) simulating bodies at their current positions.
-	// ~tens of ms, fine for a one-shot detonation event.
-	BuildAndVoxelize(Center);
 
 	// Step 7 / 7b -- charge + damage params come from the epicenter's Profile (single source of truth);
-	// fall back to defaults if this component lives on a non-epicenter actor / no profile is set.
+	// fall back to defaults if this component lives on a non-epicenter actor / no profile is set. Cached
+	// here BEFORE the lead/join decision so we can form THIS detonation's source either way.
 	EffectiveCharge_kgTNT = 1.0;
 	bProfileWantsDamage   = true;
 	CachedBaseBlastDamage = 100.0;
@@ -365,18 +361,54 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 		}
 	}
 
+	// Phase 5 Step 5b -- if a recent, nearby acoustic LEAD already has a grid, JOIN it: hand it our source
+	// and let it grow its grid to span us (its field then covers us). We run NO worker of our own, so the
+	// fields don't double-apply. No neighbour -> we become the lead and build exactly as before (the
+	// single-blast path is unchanged: a 1-source cluster).
+	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
+	{
+		if (UExplosionAcousticSolverComponent* Lead = Lab->FindJoinableLead(Center))
+		{
+			StopSolverWorker();   // drop any prior worker of ours; the lead's shared grid covers us now
+			Lead->JoinCluster(Center, EffectiveCharge_kgTNT, CachedChargeShape);
+			return;
+		}
+	}
+
+	ClusterSources.Reset();
+	ClusterSources.Add(FAcousticSourceSpec{ Center, EffectiveCharge_kgTNT, CachedChargeShape });
+	RebuildSharedGrid();
+}
+
+void UExplosionAcousticSolverComponent::RebuildSharedGrid()
+{
+	if (ClusterSources.Num() == 0)
+	{
+		return;
+	}
+	StopSolverWorker();   // stop + join any running worker BEFORE re-initialising the solver below
+
+	// Span all cluster sources: the bounding box centre + half-extent, padded by the per-blast GridExtent
+	// so each source keeps its normal grid around it (single source -> centre=source, normal extent). The
+	// coarsen-to-budget logic in BuildAndVoxelize handles the bigger extent.
+	TArray<FVector, TInlineAllocator<8>> Positions;
+	for (const FAcousticSourceSpec& Spec : ClusterSources) { Positions.Add(Spec.Pos); }
+	FVector Center        = FVector::ZeroVector;
+	double  HalfExtent_cm = 0.0;
+	ComputeSharedGridBounds(Positions, GridExtent_m * 100.0, Center, HalfExtent_cm);
+
+	// Re-voxelize (Solver.Init resets StepCount=0 + zeroes the fields, so the blast re-runs from t=0 with
+	// ALL sources) and re-centre the grid + re-exclude the (now-moved) simulating bodies.
+	BuildAndVoxelize(Center, HalfExtent_cm);
+
 	// Step 7b/8 -- reset geometry-aware damage tracking + probe recording for this run.
 	PeakOverpressure_Pa.Reset();
 	ProbeHistory.Reset();
 	PeakField.Reset();
 	bBlastEndHandled = false;
+	BlastElapsed_s   = 0.0;
 
-	SourceCell     = Solver.Grid.WorldToCellClamped(Center);
-	BlastElapsed_s = 0.0;
-
-	// Step 8b -- resolve the probe CELL once from the Probe Actor (fixed for this run); the worker
-	// then records that cell every solver step (dt resolution). WorldToCell returns false if the
-	// marker is outside the grid -> warn and record nothing rather than clamp to a wrong edge cell.
+	// Step 8b -- resolve the probe CELL once from the Probe Actor (fixed for this run).
 	FIntVector ProbeCell(-1, -1, -1);
 	if (bRecordProbe && ProbeActor)
 	{
@@ -392,10 +424,60 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 		}
 	}
 
-	Worker = new FAcousticFDTDWorker(&Solver, SourceCell, EffectiveCharge_kgTNT,
-		EBlastGeometry::FreeAir, BlastDuration_s, ProbeCell, /*bAccumulateImpulse*/ bDriveForces,
-		CachedChargeShape);
+	// Build the per-source FBlastSource list (each cell from its world position in the shared grid) and
+	// launch the 5a multi-source worker -- the sources superpose in the one field.
+	TArray<UE::RealisticExplosions::Voxel::FBlastSource> Sources;
+	Sources.Reserve(ClusterSources.Num());
+	for (const FAcousticSourceSpec& Spec : ClusterSources)
+	{
+		UE::RealisticExplosions::Voxel::FBlastSource Src;
+		Src.Cell             = Solver.Grid.WorldToCellClamped(Spec.Pos);
+		Src.ChargeMass_kgTNT = Spec.Charge_kgTNT;
+		Src.Geometry         = EBlastGeometry::FreeAir;
+		Src.Shape            = Spec.Shape;
+		Sources.Add(Src);
+	}
+	SourceCell = Sources[0].Cell;   // representative cell for the debug draws
+
+	Worker = new FAcousticFDTDWorker(&Solver, Sources, BlastDuration_s, ProbeCell,
+		/*bAccumulateImpulse*/ bDriveForces);
 	WorkerThread = FRunnableThread::Create(Worker, TEXT("RXAcousticFDTD"));
+
+	// Register/refresh as an active acoustic lead at the cluster centre (for the join + Path B queries).
+	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
+	{
+		Lab->RegisterAcousticLead(this, Center);
+	}
+}
+
+void UExplosionAcousticSolverComponent::JoinCluster(const FVector& Pos, double Charge_kgTNT,
+	const FChargeGeometry& Shape)
+{
+	ClusterSources.Add(FAcousticSourceSpec{ Pos, Charge_kgTNT, Shape });
+	RebuildSharedGrid();   // grow the grid to span the new source + re-run with all of them
+	UE_LOG(LogTemp, Display, TEXT("RX Acoustic: joined cluster -> %d source(s) in one shared grid."),
+		ClusterSources.Num());
+}
+
+void UExplosionAcousticSolverComponent::ComputeSharedGridBounds(TArrayView<const FVector> SourcePositions,
+	double Margin_cm, FVector& OutCenter, double& OutHalfExtent_cm)
+{
+	if (SourcePositions.Num() == 0)
+	{
+		OutCenter        = FVector::ZeroVector;
+		OutHalfExtent_cm = Margin_cm;
+		return;
+	}
+	FVector Min = SourcePositions[0];
+	FVector Max = SourcePositions[0];
+	for (const FVector& P : SourcePositions)
+	{
+		Min = Min.ComponentMin(P);
+		Max = Max.ComponentMax(P);
+	}
+	OutCenter = 0.5 * (Min + Max);
+	const FVector Half = 0.5 * (Max - Min);
+	OutHalfExtent_cm = FMath::Max3(Half.X, Half.Y, Half.Z) + Margin_cm;
 }
 
 void UExplosionAcousticSolverComponent::StopSolverWorker()
@@ -482,6 +564,12 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 		if (bApplyFieldDamage) { ApplyFieldDamage(); }
 		if (bRecordProbe)      { ReportProbe(); }
 		bBlastEndHandled = true;
+		// Phase 5 Step 5b -- blast over: free our acoustic-lead slot so later detonations don't join a
+		// finished grid (and Path B stops deferring in-grid bodies to it).
+		if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
+		{
+			Lab->UnregisterAcousticLead(this);
+		}
 	}
 }
 

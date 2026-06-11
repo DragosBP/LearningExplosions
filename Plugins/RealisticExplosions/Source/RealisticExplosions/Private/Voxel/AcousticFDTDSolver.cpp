@@ -102,7 +102,17 @@ void FAcousticFDTDSolver::StepPressure()
 			Div += static_cast<double>(VzPlus - VzMinus);
 		}
 
-		Pressure[Idx] -= static_cast<float>(PreCoef * Div);
+		// Phase 5 Step 6 -- weakly-nonlinear: the local stiffness rises with pressure (c^2 ~ (P0+p)/P0), so
+		// high-pressure regions propagate faster -> shocks steepen and overlapping shocks AMPLIFY (Mach
+		// stem). Clamped so c_local stays CFL-stable. bNonlinear=false -> bit-identical to the linear path.
+		double LocalPre = PreCoef;
+		if (bNonlinear)
+		{
+			const double Rel    = static_cast<double>(Pressure[Idx]) / AmbientPressure_Pa;
+			const double Factor = 1.0 + NonlinearStrength * FMath::Clamp(Rel, -NonlinearClamp, NonlinearClamp);
+			LocalPre = PreCoef * Factor;
+		}
+		Pressure[Idx] -= static_cast<float>(LocalPre * Div);
 	}
 }
 

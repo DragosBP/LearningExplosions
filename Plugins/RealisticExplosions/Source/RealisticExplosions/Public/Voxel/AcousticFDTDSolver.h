@@ -46,6 +46,14 @@ struct FAcousticFDTDSolver
 	int32  Dimensions     = 3;     // active dimensions (axes with N > 1)
 	int64  StepCount      = 0;
 
+	// Phase 5 Step 6 -- weakly-NONLINEAR shock-on-shock (opt-in; default OFF = linear reference). The local
+	// stiffness scales as (P0 + p)/P0 = 1 + p/P0 (ideal-gas adiabatic c^2 = gamma*P/rho), CLAMPED so the
+	// local sound speed stays CFL-stable. Higher pressure -> faster wave -> steepening + overlap amplify.
+	bool   bNonlinear         = false;
+	double NonlinearStrength  = 0.0;   // 0 = linear; ~0.5 weak; scales the (p/P0) stiffness bump
+	double NonlinearClamp     = 0.3;   // |p/P0| clamp -> bounds c_local for stability
+	double AmbientPressure_Pa = UE::RealisticExplosions::Atmosphere::P0_Pa;
+
 	FAcousticFDTDSolver() = default;
 
 	/**
@@ -100,6 +108,9 @@ struct FAcousticFDTDSolver
 
 	/** Switch the outer domain edges between rigid (false) and Mur 1st-order absorbing (true). */
 	void SetAbsorbingBoundaries(bool bEnable) { bAbsorbingBoundaries = bEnable; }
+
+	/** Phase 5 Step 6 -- enable the weakly-nonlinear stiffness term (Strength 0 = linear). */
+	void SetNonlinear(bool bEnable, double Strength) { bNonlinear = bEnable; NonlinearStrength = Strength; }
 
 	/** Mur 1st-order absorbing update on the open domain edges (called by Step when absorbing). */
 	void ApplyMurABC();

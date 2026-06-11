@@ -11,6 +11,7 @@ class UExplosionProfile;
 class UGeometryCollectionComponent;
 class UNiagaraComponent;
 class UExplosionAcousticSolverComponent;
+class UExplosionLabSubsystem;
 struct FChaosBreakEvent;
 
 /**
@@ -195,6 +196,14 @@ public:
 	double CrumbleOverpressureThreshold_kPa = 30.0;
 
 	/**
+	 * Phase 5 Step 5c -- when true, a detonation also shoves ALREADY-loose Geometry Collection debris
+	 * (chunks freed by a PRIOR blast) outward, so a later explosion scatters existing rubble. Fresh
+	 * crumbles from this blast are unaffected (they use the per-chunk break path).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Tuning")
+	bool bPushLooseDebris = true;
+
+	/**
 	 * Phase 2 Step 5d -- master debug visualization toggle (separate from bDrawDebugBlastRadius).
 	 * When true: C++ draws per-chunk force lines, per-break text (mass/R/Pso/Ta) and the shock-front
 	 * ground circle, AND a DebugMode=1 User param is pushed to every Niagara system so the VFX switch
@@ -261,6 +270,13 @@ protected:
 	void SubscribeToNearbyGCs();
 
 	/**
+	 * Phase 5 Step 5c -- shove ALREADY-freed GC chunks (debris from a prior blast) outward from the
+	 * detonation. Iterates each subscribed GC's LEAF transforms (cluster nodes skipped) and applies a
+	 * directional ApplyLinearVelocity, which wakes settled chunks. Called once in Detonate.
+	 */
+	void PushLooseDebris();
+
+	/**
 	 * Step 7 -- fires when any subscribed Geometry Collection reports a chunk break. Step 7 just
 	 * logs the event payload; Phase 2 will replace this body with a Niagara debris spawn using
 	 * BreakEvent.Location / Velocity / Mass.
@@ -274,6 +290,10 @@ private:
 
 	/** Phase 3 Step 7 -- sibling acoustic solver (if present); Path B defers in-grid bodies to it. */
 	TWeakObjectPtr<UExplosionAcousticSolverComponent> AcousticSibling;
+
+	// Phase 5 Step 5b -- the Lab subsystem (cached at Detonate); Path B asks it whether a body sits inside
+	// ANY active acoustic grid (this epicenter's OR a shared cluster lead's) and defers it if so.
+	TWeakObjectPtr<UExplosionLabSubsystem> CachedLab;
 
 
 	/**

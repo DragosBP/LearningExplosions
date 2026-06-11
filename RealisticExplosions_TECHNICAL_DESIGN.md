@@ -1,6 +1,8 @@
 # RealisticExplosions -- Technical Design Document
 
-ASCII-only. Last updated 2026-06-11 (Phase 3 COMPLETE through Step 9b + Phase 4 COMPLETE, Steps 1-8). Phase 3:
+ASCII-only. Last updated 2026-06-11 (Phase 3 COMPLETE through Step 9b + Phase 4 COMPLETE, Steps 1-8 +
+PHASE 5 Theme 1 [directional follow-ups, Steps 1-4] DONE + Theme 2 [multi-blast, Steps 5a-5c DONE; Step 6
+nonlinear code+headless DONE, PIE pending]). Phase 3:
 voxel acoustic hybrid solver -- grid, FDTD core, boundaries, hybrid source coupling, scene voxelization,
 real-time async run, geometry-aware forces + damage, confined/bunker showcase (emergent secondary shock
 + doorway diffraction), worker-side reverberation probe, Step 9 (cell-budget perf cap + voxelization
@@ -15,7 +17,17 @@ inspector over a DUPLICATED profile), the perf-monitor readout, a separate edito
 one-screen sandbox HUD verifying it all. MAJOR ARCHITECTURE CHANGE: the THROW is now
 IMPULSE-BASED EVERYWHERE and frame-rate-independent -- the old Path A (per-tick Chaos Field_LinearForce +
 the UBlastFieldNode_Friedlander class) was RETIRED; throwable bodies are excluded from voxelization; the
-solver re-inits each detonation. NOTE: the roadmap is now SEVEN phases -- VFX moved to a new Phase 6 and
+solver re-inits each detonation. PHASE 5 Theme 1 (DIRECTIONAL FOLLOW-UPS) pushed the GetChargeShapeFactor
+lobe through the rest of the pipeline: it now also scales OVERPRESSURE DAMAGE (DirectionalDamageFraction),
+the IN-GRID acoustic SOURCE (an ellipsoidal line/disc Gaussian, AddSoftSourceEllipsoid + GetChargeSource
+Elongation), and the PER-CHUNK GC throw (ComputeDirectionalChunkLaunchVelocity replaces the uniform whole-GC
+AddRadialImpulse) -- and EChargeShape::Shaped became a real Munroe-effect FORWARD JET (a von Mises-Fisher
+lobe). Theme 2 (MULTI-BLAST): the FDTD driver/worker took a SOURCE LIST (FBlastSource); a subsystem
+EAGER-JOIN clusters near-simultaneous nearby epicenters into ONE shared grid so their fields COMBINE; a
+later blast now RE-PUSHES already-loose GC debris (PushLooseDebris -> per-chunk ApplyLinearVelocity, which
+wakes settled chunks); and an OPT-IN weakly-nonlinear stiffness term gives overlapping shocks the
+shock-on-shock amplification TENDENCY (default OFF keeps the LINEAR solver the validated reference). NOTE:
+the roadmap is now SEVEN phases -- VFX moved to a new Phase 6 and
 showcase levels to a new Phase 7 (see section 8). Source links are given inline in each part that uses them;
 the full citation list with links is section 11.
 
@@ -134,7 +146,9 @@ Functionalities PLANNED:
     visualization moved to Phase 6.
   - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; (scorch decals etc.
     moved to Phase 6).
-  - GPU voxel solver + hybrid-seam scale-up, LOD, multi-blast, networking (Phase 5).
+  - Phase 5 Theme 1 (directional follow-ups) + Theme 2 (multi-blast: shared multi-source grid, loose-debris
+    re-push, opt-in nonlinear shock-on-shock) are DONE; Theme 3 (GPU voxel solver + hybrid-seam scale-up +
+    LOD) remains. (Networking is OUT of Phase 5 scope.)
   - VFX & presentation: pressure-field visualization, shrapnel (NS_Shrapnel), scorch/blast decals,
     post-process distortion, audio + camera shake (Phase 6).
   - Showcase & comparison levels: bunker / bridge / wall / modular building / projectile-launch +
@@ -349,18 +363,28 @@ Key scaling variable used by almost every formula:
     f(dir) = 1 + Q * (sin^2(phi) - 2/3)      phi = angle(AxisDirection, receiver dir)
     A leading axisymmetric multipole: monopole (1) + quadrupole (P2). (sin^2 - 2/3) = -(2/3) P2(cos phi)
     has zero spherical mean, so <f> = 1 EXACTLY -> the shape REDISTRIBUTES blast energy, never adds it.
-      Sphere / Shaped: f = 1 (Sphere exact; Shaped's focused jet deferred to Phase 5).
+      Sphere: f = 1 (exact, isotropic).
+      Shaped (Phase 5 Step 4 -- a different branch, NOT the P2 path): a Munroe-effect FORWARD JET, modelled
+                as a von Mises-Fisher lobe f = kappa*exp(kappa*cos phi)/sinh(kappa) (the spherical analog of
+                a Gaussian; <f>=1 EXACTLY, so still energy-conserving, but FRONT/BACK ASYMMETRIC unlike the
+                symmetric P2 shapes). kappa (jet sharpness) = 1/(cone half-angle = AspectRatio)^2, clamped
+                [JET_K_MIN=0.5, JET_K_MAX=20] for stability; forward ~2.3x at the default, ~8-16x at a tight
+                cone, ~0 backward. See AD-29.
       Cylinder: Q = clamp(GMAX_CYL*(1 - 1/AspectRatio), -GMAX_CYL, GMAX_CYL); AspectRatio = L/D,
                 GMAX_CYL = 0.9. L/D>1 (rod) -> Q>0 SIDE-on strong; L/D<1 (disc) -> Q<0 AXIAL strong (the
                 literature sign flip); L/D=1 -> isotropic. Side/axial ~2x at L/D=3.
       Plate:    Q = -clamp(GMAX_PLATE*(1 - 1/max(AspectRatio,1)), 0, GMAX_PLATE); GMAX_PLATE = 1.2 ->
                 face-NORMAL (axial) lobe, up to ~3x normal/edge.
-    Floored at 0.05; degenerate axis/receiver -> 1.0. LongestDimension_m is near-field only (unused here).
-    Used: scales the Path-B throw impulses (i+ and the suction) per body direction. NOT YET applied to GC
-    throw / overpressure damage / the acoustic source (Step-1 follow-ups). Sources: Held (1983); Knock &
-    Davies (2015); "Blast loads ... cylindrical shells ... orientations," Sci. Reports 13 (2023, the
-    L/D<1 flip + ~2x contrast); Zhao et al. (2021); UFC 3-340-02 (plate broadside/edge). Tests:
-    ChargeShapeFactor_Directional + ChargeShapeFactor_EnergyConserved.
+    Floored at 0.05 (P2 shapes); degenerate axis/receiver -> 1.0. LongestDimension_m is near-field only.
+    Used: in Phase 4 the lobe scaled only the Path-B rigid-body throw; PHASE 5 Theme 1 pushed the SAME lobe
+    through the whole pipeline -- the PER-CHUNK GC fragment throw (ComputeDirectionalChunkLaunchVelocity,
+    AD-30), the OVERPRESSURE DAMAGE fraction (DirectionalDamageFraction, AD-29), and -- via the DUAL line/
+    disc source geometry, not f directly -- the IN-GRID acoustic source (GetChargeSourceElongation, 3.4 +
+    AD-29). Sources: Held (1983); Knock & Davies (2015); "Blast loads ... cylindrical shells ...
+    orientations," Sci. Reports 13 (2023, the L/D<1 flip + ~2x contrast); Zhao et al. (2021); UFC 3-340-02
+    (plate broadside/edge); shaped jet -- Birkhoff/MacDougall/Pugh/Taylor (1948) + Walters & Zukas; vMF --
+    Fisher (1953). Tests: ChargeShapeFactor_Directional + _EnergyConserved + _ShapedJet +
+    DirectionalDamageFraction + ChargeSourceElongation + FDTD_DirectionalSource.
 
 --------------------------------------------------------------------------------
 3.2 How the formulas chain into the live simulation
@@ -493,6 +517,29 @@ curves cannot. Files: Voxel/AcousticFDTDSolver, VoxelizeScene, BlastFDTDDriver, 
      FAcousticFDTDWorker::FetchProbeHistory, AcousticSolverComponent::ReportProbe; test
      FDTD_ProbeRecordsFineHistory.
 
+
+--------------------------------------------------------------------------------
+3.4 Phase 5 directional + multi-blast additions to the acoustic field
+--------------------------------------------------------------------------------
+DIRECTIONAL SOURCE (Theme 1 Step 2). The injected soft source is an ELLIPSOIDAL Gaussian -- along the charge
+  axis W(r) = exp(-r_par^2/(2 sigma_par^2) - r_perp^2/(2 sigma_perp^2)), with sigma_par = SigmaBase*E^(2/3),
+  sigma_perp = SigmaBase*E^(-1/3) so the volume sigma_par*sigma_perp^2 is preserved. E = GetChargeSource
+  Elongation(Geometry): a rod cylinder -> E>1 (a PROLATE blob = a LINE source -> broadside-strong far field);
+  a plate -> E<1 (OBLATE = a DISC -> axial-strong); sphere -> E=1 (isotropic). This is the line/disc-source
+  far-field pattern, NOT a per-cell amplitude weight (which radiates the inverted lobe for a finite source;
+  AD-29). Sources: Kinsler & Frey (a coherent line source -> a broadside lobe); Sheaffer & Fazenda (2012).
+
+MULTI-SOURCE SUPERPOSITION (Theme 2 Step 5a). AdvanceBlast takes TArrayView<FBlastSource> {cell, mass,
+  geometry, shape}; each step it injects EVERY source's Friedlander amplitude into the one grid. Because the
+  soft source is additive and the solver linear, the fields SUPERPOSE -- a probe equidistant between two
+  equal sources reads ~2x one alone (test). The whole-grid momentum-flux impulse integral + the probe stay
+  grid-level (source-agnostic).
+
+NONLINEAR STIFFNESS (Theme 2 Step 6, opt-in). StepPressure's coefficient becomes per-cell:
+  p[c] -= (rho c0^2 dt/dx) * (1 + S*clamp(p[c]/P0, -C, C)) * div v,  P0 = 101325 Pa, S = NonlinearStrength,
+  C = NonlinearClamp. The factor is the adiabatic stiffness (c^2 = gamma P/rho with P = P0 + overpressure);
+  the clamp bounds the local sound speed so the CFL limit (fixed for c0) is not exceeded. The amplification
+  is modest + non-monotonic (AD-33).
 
 # 4. ARCHITECTURAL DECISIONS (and why)
 
@@ -697,6 +744,70 @@ AD-28 EDITOR-ONLY NICETIES IN A SEPARATE MODULE (Phase 4 Step 7).
       it without crashing -- that load is the agreed mid-flight check (no runtime test delta). A new module
       means Live Coding crashes on it -> terminal Build.sh with the editor closed (cf. AD-13 incremental deps).
 
+AD-29 DIRECTIONAL FOLLOW-UPS: DAMAGE REUSE, A LINE/DISC ACOUSTIC SOURCE, AND A SHAPED JET (Phase 5 Theme 1).
+      Step 1 -- overpressure DAMAGE reuses the SAME energy-conserving lobe as the throw:
+      DirectionalDamageFraction = clamp(BaseFraction * GetChargeShapeFactor, 0, 1), so a rod damages
+      broadside more than end-on consistently with how it throws (one model, not two). Step 2 -- the IN-GRID
+      acoustic source is made directional NOT by a per-cell amplitude weight (a FINITE source radiates the
+      DUAL / inverted lobe -- a broadside-heavy ring beams ALONG the axis; this was caught by a FAILING test,
+      ratio 0.73) but by SOURCE GEOMETRY: an ellipsoidal Gaussian (AddSoftSourceEllipsoid) -- a PROLATE blob
+      is a LINE source (broadside-strong = a rod), OBLATE is a DISC (axial-strong = a plate), set by
+      GetChargeSourceElongation; the radiated far field then carries the correct lobe. Volume-preserving
+      widths (sigma_par * sigma_perp^2 = const) so the shape redistributes the injected energy, never adds.
+      Step 4 -- EChargeShape::Shaped is a FORWARD JET (a vMF lobe, 3.1 R), front/back asymmetric, which the
+      symmetric P2 model structurally CANNOT represent -> a separate branch. The in-grid acoustic source
+      stays isotropic for Shaped (an axisymmetric ellipsoid cannot make a one-sided jet -- PARKED); the jet
+      shows in the free-field throw/damage + the GC throw.
+
+AD-30 PER-CHUNK DIRECTIONAL GC FRAGMENT THROW (Phase 5 Step 3).
+      The uniform whole-GC AddRadialImpulse (Phase 2 Step 7b) was REPLACED by a per-chunk launch: each freed
+      chunk gets ApplyLinearVelocity(bone, Dir * i+(R_chunk) * GetChargeShapeFactor / chunkMass) so debris
+      scatters DIRECTIONALLY + mass-scaled. (a) ApplyLinearVelocity(int32 ItemIndex) takes the transform/
+      BONE index, which == the item index for a leaf (checked against engine source), so FChaosBreakEvent.
+      Index works directly. (b) Per-chunk mass comes from GetMassAndExtents(bone) (robust across cluster
+      levels; BreakEvent.Mass is the LEAF mass and also works). The "chunks just fall" symptom during
+      bring-up was NOT a mass bug but CALIBRATION -- dense GC chunks (GC_TestPillar ~2500 kg/m^3 -> tens of
+      kg) need a higher VelocityGain; an in-flight "Mass is the cluster" theory was DISPROVEN by an on-screen
+      leaf-mass diagnostic (both mass sources read the same ~52 kg). The chunks are not touched by the
+      acoustic field (the field paths skip GCs) -> the throw is free-field. Test GCChunk_DirectionalLaunchVelocity.
+
+AD-31 MULTI-BLAST: ONE SHARED GRID via SUBSYSTEM EAGER-JOIN (Phase 5 Steps 5a/5b).
+      The FDTD is LINEAR, so its soft source is additive (Pressure[c] += ...) and N sources in one grid
+      superpose for free -- 5a only had to give AdvanceBlast + the worker a SOURCE LIST (FBlastSource), with
+      the single-source signature kept as a thin WRAPPER so the single blast stays bit-identical (the 6
+      existing FDTD tests untouched). 5b chose EAGER-JOIN over a deferred/queued cluster: on detonate,
+      StartSolverWorker asks UExplosionLabSubsystem::FindJoinableLead for a recent (~0.1s window) nearby
+      (~10m radius, dev settings) active acoustic LEAD; NONE -> become a lead + build as before (single-blast
+      path UNCHANGED -> low regression risk); ONE EXISTS -> hand it your source, the lead GROWS its grid to
+      span the cluster (ComputeSharedGridBounds) + restarts its worker with all sources. Path B now defers
+      in-grid bodies to ANY active grid (IsPointInActiveAcousticGrid) so a joiner does not double-push. WHY
+      mostly architectural: linear forces already roughly SUM with separate overlapping grids; the shared
+      grid's real payoff is one COHERENT combined field + correct shared-geometry diffraction + ~half the
+      cells + the FOUNDATION for the nonlinear term (AD-33). Tests SharedGrid_ClusterBounds +
+      FDTD_MultiSourceSuperposition (a midpoint probe between two equal sources reads ~2x). PIE-verified:
+      "joined cluster -> 2 source(s)" + two wave systems in one grid.
+
+AD-32 A LATER BLAST RE-PUSHES ALREADY-LOOSE DEBRIS (Phase 5 Step 5c).
+      Neither force path moved debris a PRIOR blast already freed: Path B skips all GCs, and the GC throw
+      (AD-30) only fires on FRESH break events (a fully-crumbled GC has no clusters left to release).
+      PushLooseDebris (one pass at Detonate, after SubscribeToNearbyGCs) scans each nearby GC's LEAF
+      transforms (RestCollection->Children empty; cluster nodes skipped -> an intact GC is never shoved
+      whole, its disabled leaves no-op) and applies ApplyLinearVelocity per leaf -- which (unlike
+      AddRadialImpulse, whose field SKIPS sleeping particles) sets the velocity directly AND wakes the
+      settled chunk. Reuses the Step-3 launch math; gated by bPushLooseDebris (default on). PIE-verified.
+
+AD-33 NONLINEAR SHOCK-ON-SHOCK AS AN OPT-IN, CLAMPED STIFFNESS TERM (Phase 5 Step 6).
+      The linear FDTD only superposes; real overlapping shocks AMPLIFY (Mach stems). StepPressure gets a
+      PER-CELL stiffness factor 1 + NonlinearStrength*clamp(p/P0) (ideal-gas adiabatic c^2 ~ (P0+p)/P0), so
+      high-pressure regions propagate faster -> steepen + reinforce on overlap. OPT-IN (bNonlinear default
+      OFF, a dev-setting) so the LINEAR solver stays the validated reference and every prior test stays
+      green; CLAMPED so c_local stays CFL-stable. HONEST LIMITATION, validated BOTH ways by the test: the
+      amplification is MODEST (~0.6% on a coarse grid) and NON-MONOTONIC -- too strong OVER-steepens into a
+      grid-scale shock the FDTD numerically dissipates, REDUCING the peak (strength 1.0 made it worse). A
+      weakly-nonlinear acoustic FDTD captures the tendency + steepening, NOT the full Mach-stem magnitude
+      (shock-capturing on a finer grid is PARKED). Refs: Burgers / Westervelt; UFC 3-340-02 (Mach stem).
+      Test FDTD_NonlinearAmplification.
+
 
 # 5. UNREAL ENGINE TOOLS / FUNCTIONALITIES USED (and where)
 
@@ -812,8 +923,11 @@ Core containers; threading (FRunnable/FRunnableThread/FCriticalSection/std::atom
 voxelization + field forces/damage use Engine collision/overlap and GeometryCollectionEngine (already
 deps). Phase 4 added "DeveloperSettings" (the settings page) and a SECOND module
 RealisticExplosionsEditor for the editor-only niceties (UnrealEd/PropertyEditor kept out of the runtime
-module); the subsystem + reflection inspector needed no new deps (Engine + CoreUObject). Phase 5's GPU
-voxel solver is the next expected dependency change (RHI/compute).
+module); the subsystem + reflection inspector needed no new deps (Engine + CoreUObject). Phase 5 Themes 1-2
+(directional follow-ups + multi-blast) added NO new module deps -- all the directional math, multi-source
+FDTD, shared-grid clustering, loose-debris re-push, and the opt-in nonlinear term are pure C++ on the
+existing solver/Chaos/Engine surface. Phase 5 Theme 3's GPU voxel solver is the next expected dependency
+change (RHI / compute).
 
 
 # 7. EXPLOSION PROFILES -- creation and parameter meaning
@@ -845,10 +959,13 @@ PARAMETERS and what each one DOES (and where it enters the physics):
     - Used ONLY when ExplosiveType == Custom; replaces the table RE. Ignored otherwise.
 
   Geometry (FChargeGeometry: Shape, LongestDimension_m, AspectRatio, AxisDirection)
-    - The charge's physical shape, now LIVE (Phase 4 Step 1): Cylinder (side-on for L/D>1, axial for
-      L/D<1) and Plate (face-normal) produce a directional Path-B throw via GetChargeShapeFactor
-      (3.1 R); Sphere = isotropic; Shaped still falls back to 1.0 (Phase 5). AxisDirection sets the
-      lobe orientation, AspectRatio its strength; LongestDimension_m is recorded but unused (near-field).
+    - The charge's physical shape, LIVE since Phase 4 Step 1 and now driving the WHOLE pipeline (Phase 5
+      Theme 1): Cylinder (side-on for L/D>1, axial for L/D<1) + Plate (face-normal) make the Path-B throw,
+      the per-chunk GC throw, the overpressure DAMAGE, AND the in-grid acoustic SOURCE directional via
+      GetChargeShapeFactor / GetChargeSourceElongation (3.1 R, 3.4). Sphere = isotropic; Shaped is now a
+      Munroe-effect FORWARD JET (Phase 5 Step 4 -- a von Mises-Fisher lobe). AxisDirection sets the lobe
+      orientation; AspectRatio its strength (for Shaped, the cone half-angle in rad); LongestDimension_m is
+      recorded but unused (near-field).
 
   NegativePhaseModel (EBlastNegativePhaseModel: Cubic / ExtendedFriedlanderTeich)
     - Chooses the suction-phase reconstruction in the ComputePathBWaveformPressure helper.
@@ -1090,12 +1207,54 @@ PHASE 4 -- Tooling + interactivity + directional charge shapes   [COMPLETE -- St
         toggle are deferred to Phase 6 -- see Phase 6.)
 
 --------------------------------------------------------------------------------
-PHASE 5 -- Advanced physics & perf   [PLANNED, names only]
+PHASE 5 -- Advanced physics & perf   [Theme 1 DONE; Theme 2 DONE (Step 6 PIE pending); Theme 3 PLANNED]
 --------------------------------------------------------------------------------
-  GPU voxel solver (port FDTD Step to Niagara Simulation Stages) = the hybrid-seam scale-up: bodies
-  OUTSIDE the bounded grid are currently thrown wall-blind by analytical Path B, so a larger/finer GPU
-  grid makes more of the scene geometry-aware (LOS-occlusion Path B is the cheap backup). Plus LOD
-  tuning, multi-blast stress test, deterministic-resim networking.
+  Re-cut into THEMES: directional follow-ups, then multi-blast, then GPU/LOD.
+
+  THEME 1 -- DIRECTIONAL PHYSICS FOLLOW-UPS (push the Phase-4 charge-shape lobe through the rest of the pipeline):
+  Step 1 DIRECTIONAL OVERPRESSURE DAMAGE [DONE]: DirectionalDamageFraction = clamp(BaseFraction *
+        GetChargeShapeFactor, 0,1) -- damage now broadside>axial for a rod, consistent with the throw
+        (AD-29). Test DirectionalDamageFraction.
+  Step 2 DIRECTIONAL ACOUSTIC SOURCE [DONE]: the in-grid source is an ELLIPSOIDAL (line/disc) Gaussian
+        (AddSoftSourceEllipsoid + GetChargeSourceElongation) -- a rod injects as a LINE (broadside), a plate
+        as a DISC (axial). The first attempt (a per-cell amplitude weight) FAILED its test (radiated the
+        DUAL lobe); fixed via source GEOMETRY (3.4, AD-29). Tests ChargeSourceElongation + FDTD_Directional
+        Source.
+  Step 3 PER-CHUNK DIRECTIONAL GC THROW [DONE]: ComputeDirectionalChunkLaunchVelocity per freed chunk
+        (ApplyLinearVelocity replaces the uniform whole-GC AddRadialImpulse); per-chunk mass via
+        GetMassAndExtents. The "chunks just fall" symptom was CALIBRATION (dense chunks need a higher
+        VelocityGain), not a mass bug (AD-30). Test GCChunk_DirectionalLaunchVelocity.
+  Step 4 SHAPED-CHARGE JET [DONE]: EChargeShape::Shaped -> a Munroe-effect FORWARD JET (a vMF lobe in
+        GetChargeShapeFactor; the throw/damage/GC consumers inherit it). The acoustic source stays isotropic
+        for Shaped (parked). (3.1 R, AD-29.) Test ChargeShapeFactor_ShapedJet (+ Shaped in _EnergyConserved).
+
+  THEME 2 -- MULTI-BLAST INTERACTION:
+  Step 5a MULTI-SOURCE FDTD CORE [DONE]: FBlastSource list + a multi-source AdvanceBlast overload (the
+        single-source one is a thin wrapper -> single-blast bit-identical). Test FDTD_MultiSourceSuperposition
+        (two equal sources -> ~2x at the midpoint) (3.4, AD-31).
+  Step 5b SHARED-GRID RUNTIME (eager-join) [DONE -- code+headless; PIE-verified clustering]: the subsystem
+        clusters near-simultaneous nearby epicenters into ONE grid (FindJoinableLead / RegisterAcousticLead /
+        IsPointInActiveAcousticGrid; ComputeSharedGridBounds spans the cluster); Path B defers in-grid bodies
+        to any active grid. Dev settings AcousticClusterRadius_m / _Window_s. Test SharedGrid_ClusterBounds.
+        PIE: "joined cluster -> 2 source(s)" + two waves in one grid (AD-31).
+  Step 5c RE-PUSH LOOSE DEBRIS [DONE]: PushLooseDebris -- a later blast wakes + shoves a prior blast's
+        already-freed GC chunks (per-leaf ApplyLinearVelocity). bPushLooseDebris flag. PIE-verified (AD-32).
+  Step 6 NONLINEAR SHOCK-ON-SHOCK [DONE -- code+headless; PIE pending]: an OPT-IN per-cell stiffness term in
+        StepPressure (default OFF = linear reference). Captures the amplification TENDENCY + steepening;
+        magnitude modest + non-monotonic on a coarse grid (3.4, AD-33). Dev settings bNonlinearShockOnShock +
+        NonlinearStrength. Test FDTD_NonlinearAmplification.
+
+  THEME 3 -- GPU VOXEL SOLVER + LOD [PLANNED]: port StepVelocity/StepPressure to GPU compute (Niagara Sim
+  Stages or an RHI compute pass) for larger/finer grids -- the hybrid-seam scale-up (bodies OUTSIDE the
+  bounded grid are thrown wall-blind by analytical Path B; a bigger GPU grid makes more of the scene
+  geometry-aware, LOS-occlusion Path B the cheap backup). Plus a distance/priority/active-blast-budget LOD
+  policy. The CPU FAcousticFDTDSolver stays the reference oracle. (Networking is OUT of Phase 5 scope --
+  user decision 2026-06-11.)
+
+Test count progression (Phase 5): 75 (end Phase 4) -> 76 (Step 1) -> 78 (Step 2: +ChargeSourceElongation
+  +FDTD_DirectionalSource) -> 79 (Step 3) -> 80 (Step 4: +ChargeShapeFactor_ShapedJet) -> 81 (5a) -> 82 (5b)
+  -> 82 (5c -- no headless delta; the launch math is already covered, the scan is PIE-verified) -> 83 (6).
+  CURRENT TOTAL: 83.
 
 --------------------------------------------------------------------------------
 PHASE 6 -- VFX & presentation   [PLANNED, names only]
@@ -1190,14 +1349,14 @@ PHASE 7 -- Showcase & comparison levels   [PLANNED, names only]
     solver (wall reverberation) and is MEASURED at a probe (Step 8/8b: AnalyzeReverberation reports the
     direct + secondary peak + reverberation delay; doorway channelling validated headless).
 
-  - MULTIPLE EXPLOSIONS DO NOT TRULY INTERACT (current limitation): each detonation is an independent
-    solver. Where two overlap, their forces/damage simply ADD (linear superposition) and GCs crumble on
-    first arrival; there is NO nonlinear shock-on-shock amplification (Mach stems), the two voxel fields
-    do not interfere (each grid is single-source), and the shared MPC shows only the latest blast's
-    material effect (Niagara is per-component, unaffected). Spatially separated / sequential blasts are
-    fine; near-simultaneous overlapping ones are approximate. A central explosion subsystem + a shared
-    multi-source grid (Phase 4) and a nonlinear solver (Phase 5) would address this. (The Phase-3 file
-    parks "multiple simultaneous sources.")
+  - MULTIPLE EXPLOSIONS -- now PARTIALLY interacting (Phase 5 Theme 2, was a hard limitation): near-
+    simultaneous (~0.1 s) nearby (~10 m) detonations EAGER-JOIN into ONE shared multi-source voxel grid so
+    their fields COMBINE (AD-31); a later blast RE-PUSHES already-loose GC debris (AD-32); and an opt-in
+    weakly-nonlinear term gives the overlap a shock-on-shock amplification TENDENCY (AD-33). REMAINING gaps:
+    the nonlinear amplification is MODEST on a coarse real-time grid (full Mach-stem magnitude needs shock-
+    capturing); blasts OUTSIDE the cluster window/radius still run as independent grids whose linear forces
+    merely ADD; and the shared MPC shows only the latest blast's material refraction (Niagara is per-
+    component, unaffected). Spatially separated / sequential blasts are fine.
 
   - PHASE 3 ACOUSTIC-REGIME / STAIRCASE CAVEATS: the voxel solver is LINEAR-ACOUSTIC (speed c, ~1/r),
     so it reproduces geometry-dependent SHAPE / arrival / shielding faithfully but NOT the supersonic
@@ -1295,3 +1454,18 @@ PHASE 7 -- Showcase & comparison levels   [PLANNED, names only]
     (real-time 3D FDTD room acoustics); Webb & Bilbao (2011), IEEE ICASSP:
     https://ieeexplore.ieee.org/document/5946404/ (GPU FDTD ~80x); Raghuvanshi et al. (2010), ACM TOG:
     https://dl.acm.org/doi/10.1145/1778765.1778805 (precomputed wave acoustics for games).
+
+  PHASE 4-5 -- DIRECTIONAL CHARGE SHAPES + MULTI-BLAST (cited inline in 3.1 R, 3.4, AD-23 + AD-29..33):
+  - Held (1983); Knock & Davies (2015); "Blast loads ... cylindrical shells ... charge orientations,"
+    Sci. Reports 13 (2023, the L/D<1 axial flip + ~2x contrast); Zhao et al. (2021); UFC 3-340-02 (plate
+    broadside/edge; Mach-stem reflection) -- the directional charge-shape lobe (also listed above).
+  - Birkhoff, MacDougall, Pugh & Taylor (1948), J. Appl. Phys. 19(6):563 -- shaped-charge JET formation
+    theory (the Munroe effect; the Shaped forward jet, Step 4).
+  - Walters & Zukas (1989), "Fundamentals of Shaped Charges," Wiley -- shaped-charge jet reference.
+  - Fisher (1953), Proc. R. Soc. A 217:295 -- the von Mises-Fisher directional distribution on the sphere
+    (the spherical analog of a Gaussian; the Shaped lobe f = kappa*exp(kappa*cos)/sinh(kappa)).
+  - Kinsler, Frey, Coppens & Sanders, "Fundamentals of Acoustics" 4th ed., Wiley -- a coherent LINE source
+    radiates a broadside lobe (the line/disc directional acoustic SOURCE, Step 2).
+  - Hamilton & Blackstock (1998), "Nonlinear Acoustics," Academic Press; the Burgers / Westervelt equations
+    -- pressure-dependent sound speed -> shock steepening + shock-on-shock amplification (Step 6 nonlinear
+    term; the Mach-stem magnitude needs shock-capturing, parked).

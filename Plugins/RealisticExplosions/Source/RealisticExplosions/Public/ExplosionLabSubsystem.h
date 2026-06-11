@@ -5,6 +5,7 @@
 #include "ExplosionLabSubsystem.generated.h"
 
 class AExplosionEpicenter;
+class UExplosionAcousticSolverComponent;
 
 /**
  * One frame's worth of solver performance numbers, pushed by the analytical solver while a blast is
@@ -153,6 +154,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Real Explosion|Lab")
 	int32 GetActiveExplosionCount() const;
 
+	// ----- Phase 5 Step 5b: multi-blast acoustic clustering -----
+
+	/** Register a component as an active acoustic-grid LEAD at Pos (stamped with the current world time). */
+	void RegisterAcousticLead(UExplosionAcousticSolverComponent* Comp, const FVector& Pos);
+
+	/** Remove an acoustic lead (also prunes any stale entries). */
+	void UnregisterAcousticLead(UExplosionAcousticSolverComponent* Comp);
+
+	/** The most-recent active lead within the cluster radius + time window of Pos (null if none) -- a new
+	 *  detonation JOINS it (shares its grid) instead of building its own. Radius/window from dev settings. */
+	UExplosionAcousticSolverComponent* FindJoinableLead(const FVector& Pos) const;
+
+	/** True if WorldPos is inside ANY active acoustic grid (the analytical Path B defers in-grid bodies). */
+	bool IsPointInActiveAcousticGrid(const FVector& WorldPos) const;
+
 	// ----- Rolling performance buffer -----
 
 	/** Append a perf sample (called once per active solver tick). */
@@ -186,6 +202,16 @@ public:
 private:
 	UPROPERTY()
 	TArray<TWeakObjectPtr<AExplosionEpicenter>> ActiveExplosions;
+
+	// Phase 5 Step 5b -- active acoustic-grid leads (one per shared grid). A new nearby detonation within
+	// the cluster window joins the most-recent of these instead of building its own grid.
+	struct FAcousticLead
+	{
+		TWeakObjectPtr<UExplosionAcousticSolverComponent> Comp;
+		FVector Pos    = FVector::ZeroVector;
+		double  Time_s = 0.0;
+	};
+	TArray<FAcousticLead> AcousticLeads;
 
 	FExplosionPerfRing PerfRing;
 

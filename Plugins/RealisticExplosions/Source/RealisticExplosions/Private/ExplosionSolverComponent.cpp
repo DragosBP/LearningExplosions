@@ -12,7 +12,10 @@
 #include "Engine/World.h"                   // GetWorld(), OverlapMultiByObjectType
 #include "GeometryCollection/GeometryCollectionComponent.h"           // Step 7 -- SetNotifyBreaks + OnChaosBreakEvent
 #include "ExplosionAcousticSolverComponent.h"                          // Phase 3 Step 7 -- in-grid Path B deferral
+#include "ExplosionLabSubsystem.h"                                     // Phase 5 Step 5b -- shared-grid in-grid query
 #include "GeometryCollection/GeometryCollectionSimulationTypes.h"   // Step 8c -- EGeometryCollectionPhysicsTypeEnum
+#include "GeometryCollection/GeometryCollectionObject.h"            // Step 5c -- UGeometryCollection (rest collection)
+#include "GeometryCollection/GeometryCollection.h"                  // Step 5c -- FGeometryCollection (leaf Children)
 #include "Physics/Experimental/ChaosEventType.h"                    // Step 7 -- FChaosBreakEvent payload
 #include "NiagaraFunctionLibrary.h"   // Phase 2 Step 2 -- SpawnSystemAtLocation
 #include "NiagaraComponent.h"         // Phase 2 Step 2 -- SetVariableVec3 / SetVariableFloat
@@ -58,6 +61,8 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 
 	// Phase 3 Step 7 -- cache the sibling acoustic solver (if any) so Path B can defer in-grid bodies.
 	AcousticSibling = GetOwner() ? GetOwner()->FindComponentByClass<UExplosionAcousticSolverComponent>() : nullptr;
+	// Phase 5 Step 5b -- cache the Lab subsystem so Path B can also defer bodies inside a SHARED cluster grid.
+	CachedLab = UExplosionLabSubsystem::Get(this);
 	if (InGeometry == EBlastGeometry::Surface)
 	{
 		EffectiveCharge_kgTNT = UExplosionMathLibrary::GroundReflectedMass(EffectiveCharge_kgTNT, true);
@@ -66,6 +71,14 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	// Step 7 -- bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
 	// fire HandleGCBreakEvent. Idempotent: skips any GC we've already bound to.
 	SubscribeToNearbyGCs();
+
+	// Phase 5 Step 5c -- shove any ALREADY-loose debris (chunks freed by a PRIOR blast) outward from this
+	// detonation. Fresh crumbles from THIS blast stay on the per-chunk break path (no double-push: an
+	// intact GC's leaves are clustered/disabled right now, so the scan no-ops on them).
+	if (bPushLooseDebris)
+	{
+		PushLooseDebris();
+	}
 
 	// Step 8c -- reset per-detonation crumble tracking so each GC fires its CrumbleActiveClusters
 	// exactly once when this blast's wave arrives. Stale entries from a previous detonation would
@@ -218,7 +231,8 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					// Phase 3 Step 7b -- actors inside the active voxel grid get GEOMETRY-AWARE damage
 					// from the acoustic field (applied at blast end); skip them here so the free-field
 					// analytical overpressure damage only covers actors OUTSIDE the grid.
-					if (AcousticSibling.IsValid() && AcousticSibling->IsActiveAndContains(A->GetActorLocation()))
+					if ((AcousticSibling.IsValid() && AcousticSibling->IsActiveAndContains(A->GetActorLocation())) ||
+					    (CachedLab.IsValid() && CachedLab->IsPointInActiveAcousticGrid(A->GetActorLocation())))
 					{
 						continue;
 					}
@@ -691,7 +705,8 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		// acoustic field (shielding / diffraction); Path B is the free-field analytical fallback for
 		// bodies OUTSIDE the grid only. Skip in-grid bodies so they aren't double-pushed (and so the
 		// free-field straight-line push doesn't override the shielded result).
-		if (AcousticSibling.IsValid() && AcousticSibling->IsActiveAndContains(Prim->GetComponentLocation()))
+		if ((AcousticSibling.IsValid() && AcousticSibling->IsActiveAndContains(Prim->GetComponentLocation())) ||
+		    (CachedLab.IsValid() && CachedLab->IsPointInActiveAcousticGrid(Prim->GetComponentLocation())))
 		{
 			continue;
 		}
@@ -922,6 +937,57 @@ void UExplosionSolverComponent::SubscribeToNearbyGCs()
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 5, /*Time=*/ 5.0f, FColor::Magenta,
 			FString::Printf(TEXT("RX subscribed to %d new GeometryCollection(s); total=%d"),
 				NewlySubscribed, SubscribedGCs.Num()));
+	}
+}
+
+void UExplosionSolverComponent::PushLooseDebris()
+{
+	if (!ActiveProfile)
+	{
+		return;
+	}
+	const double W = EffectiveCharge_kgTNT;
+	int32 ChunksShoved = 0;
+	for (const TObjectPtr<UGeometryCollectionComponent>& GCPtr : SubscribedGCs)
+	{
+		UGeometryCollectionComponent* GC = GCPtr;
+		if (!GC || !GC->GetRestCollection())
+		{
+			continue;
+		}
+		const FGeometryCollection* Rest = GC->GetRestCollection()->GetGeometryCollection().Get();
+		if (!Rest)
+		{
+			continue;
+		}
+		const TManagedArray<TSet<int32>>& Children = Rest->Children;
+		const TArray<FTransform3f>& CompXf = GC->GetComponentSpaceTransforms3f();
+		const FTransform CompToWorld = GC->GetComponentTransform();
+		for (int32 i = 0; i < CompXf.Num(); ++i)
+		{
+			// LEAF only -- never push a cluster node (an intact GC's active root would be shoved whole).
+			if (!Children.IsValidIndex(i) || Children[i].Num() != 0)
+			{
+				continue;
+			}
+			const FVector WorldPos = CompToWorld.TransformPosition(FVector(CompXf[i].GetTranslation()));
+			float ChunkMass = 0.0f; FBox ChunkExtents;
+			GC->GetMassAndExtents(i, ChunkMass, ChunkExtents);
+			const FVector V = ComputeDirectionalChunkLaunchVelocity(WorldPos, DetonationLocation, W,
+				BurstGeometry, ActiveProfile->VelocityGain, ChunkMass, ActiveProfile->Geometry);
+			if (!V.IsNearlyZero())
+			{
+				// ApplyLinearVelocity sets the particle velocity directly AND wakes it -> works on settled
+				// (sleeping) debris. A disabled leaf of an INTACT GC no-ops; the crumble path handles it.
+				GC->ApplyLinearVelocity(i, V);
+				++ChunksShoved;
+			}
+		}
+	}
+	if (ChunksShoved > 0 && GEngine && bDrawDebugBlastRadius && MasterDebugEnabled())
+	{
+		GEngine->AddOnScreenDebugMessage(/*Key=*/ 9, /*Time=*/ 4.0f, FColor::Orange,
+			FString::Printf(TEXT("RX debris re-push: shoved %d loose chunk(s)"), ChunksShoved));
 	}
 }
 

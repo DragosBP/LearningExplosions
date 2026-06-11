@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"          // Phase 5 Step 5b -- ComputeSharedGridBounds(TArrayView)
 #include "Components/ActorComponent.h"
 #include "Templates/SubclassOf.h"
 #include "Voxel/AcousticFDTDSolver.h"
@@ -101,9 +102,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Solver|Debug")
 	TObjectPtr<AActor> ProbeActor = nullptr;
 
-	/** Build the grid centred at Center and voxelize the scene collision into the solid mask. */
+	/** Build the grid centred at Center (half-size HalfExtent_cm; <=0 -> GridExtent_m) and voxelize the
+	 *  scene collision into the solid mask. Phase 5 Step 5b passes a larger extent to span a blast cluster. */
 	UFUNCTION(BlueprintCallable, Category = "Acoustic Solver")
-	void BuildAndVoxelize(const FVector& Center);
+	void BuildAndVoxelize(const FVector& Center, double HalfExtent_cm = -1.0);
 
 	/** Voxelize around Center (if not already) and launch the async FDTD worker. */
 	UFUNCTION(BlueprintCallable, Category = "Acoustic Solver")
@@ -116,6 +118,15 @@ public:
 	/** True if the worker is running AND WorldPos is inside the voxel grid (Path B defers to us). */
 	UFUNCTION(BlueprintPure, Category = "Acoustic Solver")
 	bool IsActiveAndContains(const FVector& WorldPos) const;
+
+	/** Phase 5 Step 5b -- add a source to THIS lead's shared grid and rebuild it to span the enlarged
+	 *  cluster (re-runs the FDTD from t=0 with all sources). Called on the lead by a joining detonation. */
+	void JoinCluster(const FVector& Pos, double Charge_kgTNT, const FChargeGeometry& Shape);
+
+	/** Phase 5 Step 5b (headless-testable) -- center + half-extent (cm) of the axis-aligned box covering all
+	 *  SourcePositions, padded by Margin_cm. Empty -> {0, Margin}. */
+	static void ComputeSharedGridBounds(TArrayView<const FVector> SourcePositions, double Margin_cm,
+		FVector& OutCenter, double& OutHalfExtent_cm);
 
 protected:
 	virtual void BeginPlay() override;
@@ -144,6 +155,12 @@ private:
 	double CachedBaseBlastDamage = 100.0;
 	TSubclassOf<UDamageType> CachedBlastDamageType;
 	FChargeGeometry CachedChargeShape;   // Phase 5 Step 2 -- charge shape cached from Profile (directional source)
+
+	// Phase 5 Step 5b -- the sources sharing THIS lead's grid: 1 for a single blast, >1 once neighbours
+	// join. RebuildSharedGrid spans them all + (re)starts the worker with the 5a multi-source list.
+	struct FAcousticSourceSpec { FVector Pos; double Charge_kgTNT; FChargeGeometry Shape; };
+	TArray<FAcousticSourceSpec> ClusterSources;
+	void RebuildSharedGrid();
 
 	// Step 8b -- probe reverberation readout. The fine (per-solver-step) history lives on the worker;
 	// ReportProbe fetches it. ProbeHistory is kept only as a reset-tracked scratch buffer.

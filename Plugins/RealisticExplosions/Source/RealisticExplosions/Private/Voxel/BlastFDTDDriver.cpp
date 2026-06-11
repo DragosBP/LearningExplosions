@@ -3,10 +3,9 @@
 
 namespace UE::RealisticExplosions::Voxel
 {
-void AdvanceBlast(FAcousticFDTDSolver& Solver, const FIntVector& SourceCell,
-	double ChargeMass_kgTNT, EBlastGeometry Geometry, double TargetSimTime_s,
-	const FIntVector& ProbeCell, TArray<float>* OutProbe, TArray<FVector3f>* OutImpulse,
-	const FChargeGeometry& ChargeShape)
+void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> Sources,
+	double TargetSimTime_s, const FIntVector& ProbeCell, TArray<float>* OutProbe,
+	TArray<FVector3f>* OutImpulse)
 {
 	if (Solver.dt_s <= 0.0)
 	{
@@ -15,37 +14,52 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, const FIntVector& SourceCell,
 	// Step 8b -- fine-resolution probe: record the probe cell's pressure after each step.
 	const bool bProbe = (OutProbe != nullptr)
 		&& Solver.Grid.InBounds(ProbeCell.X, ProbeCell.Y, ProbeCell.Z);
-	// Phase 2D -- per-cell impulse integral J(c) += (-grad p) * dt, integrated at FDTD resolution.
+	// Phase 2D -- per-cell impulse integral J(c) += (p*v)/c * dt, integrated at FDTD resolution.
 	const bool bImpulse = (OutImpulse != nullptr) && (OutImpulse->Num() == Solver.Grid.NumCells());
 	const float dt_f = static_cast<float>(Solver.dt_s);
 
-	// Source time-history = the analytical incident Friedlander positive lobe at a small near-field
-	// reference radius (Layer 1). Injected as a soft source at the detonation cell.
-	const double Rref  = 1.0;
-	const double Z     = UExplosionMathLibrary::ScaledDistance(Rref, ChargeMass_kgTNT);
-	const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z);
-	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
-	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
-
-	// Phase 5 Step 2 -- directional source GEOMETRY (constant over the blast). A rod cylinder injects as a
-	// LINE along its axis (radiates broadside-strong), a plate as a DISC (axial-strong), a sphere as an
-	// isotropic blob. Volume-preserving widths (SigPar * SigPerp^2 == SigmaBase^3) so the shape
-	// REDISTRIBUTES the injected energy by geometry without adding any.
+	// Precompute EACH source's time-history (Friedlander Pso/Tplus/b from its charge + geometry, at a
+	// small near-field reference radius) and its directional injection widths (Phase 5 Step 2: a rod
+	// injects as a LINE -> broadside-strong, a plate as a DISC -> axial-strong, a sphere isotropic;
+	// volume-preserving SigPar * SigPerp^2 == SigmaBase^3 so the shape redistributes energy, never adds).
+	// Constant over the blast.
+	struct FPreparedSource
+	{
+		FIntVector Cell;
+		double     Pso, Tplus, b, SigPar, SigPerp;
+		FVector    Axis;
+	};
+	const double Rref      = 1.0;
 	const double SigmaBase = 1.5;
-	const double SrcE    = UExplosionMathLibrary::GetChargeSourceElongation(ChargeShape);
-	const double SigPar  = SigmaBase * FMath::Pow(SrcE,  2.0 / 3.0);
-	const double SigPerp = SigmaBase * FMath::Pow(SrcE, -1.0 / 3.0);
+	TArray<FPreparedSource, TInlineAllocator<8>> Prep;
+	Prep.Reserve(Sources.Num());
+	for (const FBlastSource& Src : Sources)
+	{
+		const double Z    = UExplosionMathLibrary::ScaledDistance(Rref, Src.ChargeMass_kgTNT);
+		const double SrcE = UExplosionMathLibrary::GetChargeSourceElongation(Src.Shape);
+		Prep.Add(FPreparedSource{
+			Src.Cell,
+			UExplosionMathLibrary::PeakOverpressure(Z),
+			UExplosionMathLibrary::PositiveDuration(Z, Src.ChargeMass_kgTNT),
+			UExplosionMathLibrary::DecayCoefficient(Z, Src.Geometry, EWaveTarget::Incident),
+			SigmaBase * FMath::Pow(SrcE,  2.0 / 3.0),
+			SigmaBase * FMath::Pow(SrcE, -1.0 / 3.0),
+			Src.Shape.AxisDirection });
+	}
 
 	while (Solver.StepCount * Solver.dt_s < TargetSimTime_s)
 	{
 		const double t = Solver.StepCount * Solver.dt_s;
-		const double s = (t <= Tplus) ? UExplosionMathLibrary::FriedlanderPressure(t, Pso, Tplus, b) : 0.0;
-		if (s != 0.0)
+		// Inject EVERY source's analytical waveform this step -- the soft source is additive, so the
+		// sources superpose LINEARLY in the one shared field (the multi-blast interaction).
+		for (const FPreparedSource& P : Prep)
 		{
-			// Inject the analytical waveform as a LINE/DISC source per the charge geometry (broadside for
-			// a rod, axial for a plate, isotropic for a sphere) -- the radiated field carries the lobe.
-			Solver.AddSoftSourceEllipsoid(SourceCell, SigPar, SigPerp, ChargeShape.AxisDirection,
-				static_cast<float>(s));
+			const double s = (t <= P.Tplus)
+				? UExplosionMathLibrary::FriedlanderPressure(t, P.Pso, P.Tplus, P.b) : 0.0;
+			if (s != 0.0)
+			{
+				Solver.AddSoftSourceEllipsoid(P.Cell, P.SigPar, P.SigPerp, P.Axis, static_cast<float>(s));
+			}
 		}
 		Solver.Step();
 		if (bProbe)
@@ -85,5 +99,15 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, const FIntVector& SourceCell,
 			}
 		}
 	}
+}
+
+void AdvanceBlast(FAcousticFDTDSolver& Solver, const FIntVector& SourceCell,
+	double ChargeMass_kgTNT, EBlastGeometry Geometry, double TargetSimTime_s,
+	const FIntVector& ProbeCell, TArray<float>* OutProbe, TArray<FVector3f>* OutImpulse,
+	const FChargeGeometry& ChargeShape)
+{
+	// Single-source convenience: forward to the multi-source overload with a 1-element list.
+	const FBlastSource One{ SourceCell, ChargeMass_kgTNT, Geometry, ChargeShape };
+	AdvanceBlast(Solver, MakeArrayView(&One, 1), TargetSimTime_s, ProbeCell, OutProbe, OutImpulse);
 }
 }
