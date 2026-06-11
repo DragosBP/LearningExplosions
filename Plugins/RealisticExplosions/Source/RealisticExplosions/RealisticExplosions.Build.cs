@@ -37,6 +37,9 @@ public class RealisticExplosions : ModuleRules
 				// dispatch + break-event subscription.
 				"GeometryCollectionEngine",
 				"Niagara",
+				// Phase 4 Step 3: UExplosionLabDeveloperSettings : UDeveloperSettings (project-wide
+				// defaults under Project Settings -> Plugins -> Real Explosion).
+				"DeveloperSettings",
 			}
 			);
 			

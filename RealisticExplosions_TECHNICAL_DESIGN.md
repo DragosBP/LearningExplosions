@@ -1003,6 +1003,11 @@ PHASE 6 -- VFX & presentation   [PLANNED, names only]
   VFX (NS_Shockwave / NS_Fireball / NS_DustMushroom + the MPC shock material) is already DONE in Phase
   2; this phase is the REMAINING / advanced presentation layer, separated so physics + tooling phases
   are not gated on cosmetics.
+  HUD POLISH + MULTI-BLAST CONTROL (the Phase-4 sandbox HUD evolves into the showcase HUD): a cleaner
+  inspector/perf layout with (a) an EPICENTER PICKER so the inspector + Detonate + perf can target ANY of
+  several epicenters -- the Phase-4 HUD binds to ONE via Get Actor Of Class, so this is what enables
+  driving multi-blast scenes from one screen; (b) per-epicenter perf instead of the single global
+  voxel-ms slot; (c) a visibility TOGGLE on the H key (input action -> show/hide the HUD).
 
 --------------------------------------------------------------------------------
 PHASE 7 -- Showcase & comparison levels   [PLANNED, names only]

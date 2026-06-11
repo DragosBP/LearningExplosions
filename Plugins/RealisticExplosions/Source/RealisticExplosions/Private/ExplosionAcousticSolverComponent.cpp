@@ -5,6 +5,8 @@
 #include "ExplosionEpicenter.h"
 #include "ExplosionProfile.h"
 #include "ExplosionSolverComponent.h"     // ComputeOverpressureDamageFractionFromPressure (static)
+#include "ExplosionLabDeveloperSettings.h" // Phase 4 Step 3: voxel-cell ceiling + debug master gate
+#include "ExplosionLabSubsystem.h"         // Phase 4 Step 6: report voxel-step time to the perf monitor
 #include "ExplosionDamageTypes.h"         // UExplosionBlastDamageType (default)
 #include "Kismet/GameplayStatics.h"       // ApplyDamage
 #include "Engine/World.h"
@@ -62,9 +64,11 @@ public:
 			{
 				// Advance a bounded slice (<= 5 ms sim) then publish, so the game thread sees progress.
 				const double SliceTarget = FMath::Min(Target, SimT + 0.005);
+				const double ComputeT0 = FPlatformTime::Seconds();   // Step 6 -- voxel-FDTD timing
 				UE::RealisticExplosions::Voxel::AdvanceBlast(*Solver, SourceCell, ChargeMass_kgTNT,
 					Geometry, SliceTarget, ProbeCell, &ProbeHistory,
 					bAccumulateImpulse ? &ImpulseAccum : nullptr);
+				TotalComputeSeconds += FPlatformTime::Seconds() - ComputeT0;
 				Publish();
 			}
 			else
@@ -125,12 +129,23 @@ public:
 		return true;
 	}
 
+	// Phase 4 Step 6 -- average wall-ms per FDTD step (published under the lock for the perf monitor).
+	double FetchAvgStepMs()
+	{
+		FScopeLock Lock(&PublishLock);
+		return PublishedAvgStepMs;
+	}
+
 private:
 	void Publish()
 	{
 		FScopeLock Lock(&PublishLock);
 		Snapshot = Solver->Pressure;
 		PublishedProbe = ProbeHistory;   // Step 8b -- publish the fine probe history under the lock
+		// Step 6 -- average wall-ms per FDTD step so far (worker compute time / steps taken).
+		PublishedAvgStepMs = (Solver->StepCount > 0)
+			? TotalComputeSeconds * 1000.0 / static_cast<double>(Solver->StepCount)
+			: 0.0;
 	}
 
 	FAcousticFDTDSolver* Solver = nullptr;
@@ -145,6 +160,8 @@ private:
 	bool                bAccumulateImpulse = false;   // Phase 2D -- integrate the per-cell impulse field
 	TArray<FVector3f>   ImpulseAccum;                 // worker-thread accumulator: integral (-grad p) dt
 
+	double              TotalComputeSeconds = 0.0;    // Step 6 -- worker-thread FDTD compute time accumulator
+
 	std::atomic<double> ElapsedTarget{ 0.0 };
 	std::atomic<bool>   bStop{ false };
 	std::atomic<bool>   bFinished{ false };   // set when Run() has simulated the full duration
@@ -152,6 +169,7 @@ private:
 	TArray<float>       Snapshot;
 	TArray<float>       PublishedProbe;            // Step 8b -- published copy (under PublishLock)
 	TArray<FVector3f>   PublishedImpulse;          // Phase 2D -- published impulse integral (under lock)
+	double              PublishedAvgStepMs = 0.0;  // Step 6 -- avg wall-ms per FDTD step (under lock)
 };
 
 // ---------------------------------------------------------------------------
@@ -188,7 +206,10 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center)
 
 	// Step 9 -- real-time cell budget: cells grow as N^3, so a fine cell-size on a big extent can blow
 	// past what the CPU can step in real time. Cap N to the budget by COARSENING dx (extent preserved).
-	const int64 Budget = FMath::Max((int64)MaxVoxelCells, (int64)1);
+	// Phase 4 Step 3 -- clamp the per-component budget by the project-wide ceiling (Project Settings ->
+	// Plugins -> Real Explosion) so no detonation can exceed the global CPU cap.
+	const int64 Budget = FMath::Max<int64>(1,
+		FMath::Min<int64>(MaxVoxelCells, UExplosionLabDeveloperSettings::Get()->MaxVoxelCellsCeiling));
 	if ((int64)N * N * N > Budget)
 	{
 		const int32 NBudget = FMath::Max(1, (int32)FMath::Pow((double)Budget, 1.0 / 3.0));
@@ -409,6 +430,13 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 	{
 		BlastElapsed_s += DeltaTime;
 		Worker->SetElapsedTarget(BlastElapsed_s);
+
+		// Phase 4 Step 6 -- report the worker's average voxel-FDTD step time to the Lab subsystem; the
+		// solver's per-frame perf sample folds it in (PushPerfSample), so the monitor shows voxel cost.
+		if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
+		{
+			Lab->SetLatestVoxelStepMs(static_cast<float>(Worker->FetchAvgStepMs()));
+		}
 	}
 	if (bDrawVoxelization && bVoxelized)
 	{
@@ -642,6 +670,7 @@ void UExplosionAcousticSolverComponent::ReportProbe()
 
 void UExplosionAcousticSolverComponent::DrawVoxelizationDebug() const
 {
+	if (!UExplosionLabDeveloperSettings::Get()->bMasterDebugEnable) { return; }   // Step 3 master gate
 	const UWorld* World = GetWorld();
 	if (!World)
 	{
@@ -710,6 +739,7 @@ void UExplosionAcousticSolverComponent::DrawVoxelizationDebug() const
 
 void UExplosionAcousticSolverComponent::DrawPressureSliceDebug()
 {
+	if (!UExplosionLabDeveloperSettings::Get()->bMasterDebugEnable) { return; }   // Step 3 master gate
 	const UWorld* World = GetWorld();
 	const FExplosionVoxelGrid& G = Solver.Grid;
 	if (!World || FieldSnapshot.Num() != G.NumCells())

@@ -6,6 +6,8 @@
 #include "ExplosionProfile.h"
 #include "ExplosionSolverComponent.h"
 #include "ExplosionAcousticSolverComponent.h"
+#include "ExplosionLabDeveloperSettings.h"   // Phase 4 Step 3: project-wide DefaultProfile fallback
+#include "ExplosionLabSubsystem.h"           // Phase 4 Step 4: register the active explosion
 #include "Engine/Engine.h"            // GEngine (on-screen diagnostic messages)
 #include "Engine/World.h"
 #include "CollisionQueryParams.h"
@@ -63,12 +65,32 @@ EBlastGeometry AExplosionEpicenter::DetectBurstGeometry() const
 
 void AExplosionEpicenter::Detonate()
 {
+	// Phase 4 Step 3 -- fall back to the project-wide DefaultProfile if this epicenter has none, so a
+	// freshly-placed epicenter still detonates. Resolved BEFORE the solvers run, so both see one profile.
+	if (!Profile)
+	{
+		Profile = UExplosionLabDeveloperSettings::Get()->DefaultProfile.LoadSynchronous();
+		if (Profile)
+		{
+			UE_LOG(LogTemp, Log,
+				TEXT("AExplosionEpicenter: no Profile set -> using project DefaultProfile '%s'."),
+				*Profile->GetName());
+		}
+	}
+
 	if (!Solver || !Profile)
 	{
 		UE_LOG(LogTemp, Warning,
 			TEXT("AExplosionEpicenter::Detonate called with %s -- ignoring."),
-			!Solver ? TEXT("no Solver") : TEXT("no Profile"));
+			!Solver ? TEXT("no Solver") : TEXT("no Profile (and no project DefaultProfile)"));
 		return;
+	}
+
+	// Phase 4 Step 4 -- register as an active explosion with the Lab subsystem (unregistered by the
+	// solver when its blast window ends). Drives the runtime registry + perf/inspector tooling.
+	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
+	{
+		Lab->RegisterExplosion(this);
 	}
 
 	// Phase 4 Step 2 -- single source of truth for the active-blast window: drive BOTH paths from the

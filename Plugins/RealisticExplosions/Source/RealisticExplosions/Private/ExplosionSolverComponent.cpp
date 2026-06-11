@@ -21,6 +21,20 @@
 #include "Materials/MaterialParameterCollectionInstance.h"  // Phase 2 Step 5 -- Set*ParameterValue
 #include "Kismet/GameplayStatics.h"                          // Phase 2 Step 8 -- ApplyRadialDamageWithFalloff / ApplyDamage
 #include "ExplosionDamageTypes.h"                            // Phase 2 Step 8 -- thermal / blast damage types
+#include "ExplosionLabDeveloperSettings.h"                   // Phase 4 Step 3 -- master debug gate
+#include "ExplosionEpicenter.h"                              // Phase 4 Step 4 -- owner cast for registry
+#include "ExplosionLabSubsystem.h"                           // Phase 4 Step 4 -- registry + perf buffer
+#include "HAL/PlatformTime.h"                                // Phase 4 Step 4 -- per-tick perf timing
+
+namespace
+{
+	// Phase 4 Step 3 -- project-wide master gate for all C++ debug draws (Project Settings ->
+	// Plugins -> Real Explosion). ANDed into every debug-draw / on-screen-message condition below.
+	static bool MasterDebugEnabled()
+	{
+		return UExplosionLabDeveloperSettings::Get()->bMasterDebugEnable;
+	}
+}
 
 UExplosionSolverComponent::UExplosionSolverComponent()
 {
@@ -224,7 +238,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 			}
 		}
 
-		if (GEngine && bDrawDebugBlastRadius)
+		if (GEngine && bDrawDebugBlastRadius && MasterDebugEnabled())
 		{
 			GEngine->AddOnScreenDebugMessage(/*Key=*/ 9, /*Time=*/ 4.0f, FColor::Red,
 				FString::Printf(TEXT("RX Damage: blastActors=%d  injuryR=%.1fm  fireballR=%.2fm"),
@@ -243,6 +257,8 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	{
 		return;
 	}
+
+	const double TickStart_s = FPlatformTime::Seconds();   // Phase 4 Step 4 -- perf sample timing
 
 	SimTime_s += DeltaTime;
 
@@ -296,7 +312,7 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 
 		// Step 5d -- ground-intersection circle of the shock front (flat on the XY plane at the
 		// cached ground Z), color green->red with overpressure intensity. Pure C++ (no Niagara).
-		if (bDebugVisualization)
+		if (bDebugVisualization && MasterDebugEnabled())
 		{
 			if (UWorld* World = GetWorld())
 			{
@@ -321,7 +337,7 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	DispatchStrainField();              // Path A2: scalar strain; breaks GC clusters as wave passes (Step 7)
 	DispatchDirectImpulseToOverlaps();  // Path B:  arrival-impulse throw for plain rigid bodies (Step 5)
 
-	if (bDrawDebugBlastRadius)
+	if (bDrawDebugBlastRadius && MasterDebugEnabled())
 	{
 		if (UWorld* World = GetWorld())
 		{
@@ -346,7 +362,24 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		{
 			ActiveGroundDust->Deactivate();
 		}
+
+		// Phase 4 Step 4 -- blast window ended: drop this explosion from the Lab registry.
+		if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
+		{
+			Lab->UnregisterExplosion(Cast<AExplosionEpicenter>(GetOwner()));
+		}
 	}
+
+	// Phase 4 Step 4 -- push this frame's perf sample to the Lab subsystem (read by the Step-6 monitor).
+	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
+	{
+		FExplosionPerfSample Sample;
+		Sample.SolverTickMs     = static_cast<float>((FPlatformTime::Seconds() - TickStart_s) * 1000.0);
+		Sample.BreakEvents      = BreakEventsThisFrame;
+		Sample.ActiveExplosions = Lab->GetActiveExplosionCount();
+		Lab->PushPerfSample(Sample);
+	}
+	BreakEventsThisFrame = 0;   // reset the per-frame break counter
 }
 
 double UExplosionSolverComponent::GetCurrentShockRadius_m() const
@@ -689,7 +722,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		// green (far). LifeTime -1 = single frame, so these do NOT accumulate -- unlike the per-break
 		// DrawDebugString (text), which was removed for crashing the editor at ~80 breaks/GC
 		// (see memory project-drawdebugstring-per-break-crash).
-		if (bDebugVisualization)
+		if (bDebugVisualization && MasterDebugEnabled())
 		{
 			const float T = FMath::Clamp(Dist_cm / SearchRadius_cm, 0.0f, 1.0f);
 			DrawDebugLine(World, DetonationLocation, Prim->GetComponentLocation(),
@@ -699,7 +732,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		}
 	}
 
-	if (GEngine && bDrawDebugBlastRadius)
+	if (GEngine && bDrawDebugBlastRadius && MasterDebugEnabled())
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 4, /*Time=*/ 2.0f, FColor::Orange,
 			FString::Printf(TEXT("RX Path B (impulse): Found=%d  Launched=%d  MaxImp=%.0f"),
@@ -795,7 +828,7 @@ void UExplosionSolverComponent::DispatchStrainField()
 		}
 	}
 
-	if (GEngine && bDrawDebugBlastRadius && NewlyCrumbled > 0)
+	if (GEngine && bDrawDebugBlastRadius && NewlyCrumbled > 0 && MasterDebugEnabled())
 	{
 		// Step 11 -- show the impulse-momentum launch speed for a reference chunk mass so VelocityGain
 		// can be tuned to realistic near-field debris speeds (~tens of m/s).
@@ -846,7 +879,7 @@ void UExplosionSolverComponent::SubscribeToNearbyGCs()
 		++NewlySubscribed;
 	}
 
-	if (NewlySubscribed > 0 && GEngine && bDrawDebugBlastRadius)
+	if (NewlySubscribed > 0 && GEngine && bDrawDebugBlastRadius && MasterDebugEnabled())
 	{
 		GEngine->AddOnScreenDebugMessage(/*Key=*/ 5, /*Time=*/ 5.0f, FColor::Magenta,
 			FString::Printf(TEXT("RX subscribed to %d new GeometryCollection(s); total=%d"),
@@ -856,6 +889,8 @@ void UExplosionSolverComponent::SubscribeToNearbyGCs()
 
 void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& BreakEvent)
 {
+	++BreakEventsThisFrame;   // Phase 4 Step 4 -- counted into the per-frame perf sample
+
 	// Phase 2 Step 2 -- spawn a one-shot Niagara debris burst at the break point, driven by the
 	// break payload. BreakEvent.Velocity is cm/s (UE world units); BreakEvent.Mass is kg.
 	// Graceful no-op if no profile or no debris system is assigned.

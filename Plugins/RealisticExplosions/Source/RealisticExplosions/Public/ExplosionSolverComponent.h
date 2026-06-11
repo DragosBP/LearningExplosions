@@ -209,6 +209,10 @@ public:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Solver State", Transient)
 	double SimTime_s = 0.0;
 
+	/** Phase 4 Step 4 -- Chaos break events handled THIS frame (read + zeroed by the perf sample). */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Solver State", Transient)
+	int32 BreakEventsThisFrame = 0;
+
 	/**
 	 * Phase 2 Step 3 -- integrated Rankine-Hugoniot shock-front radius (meters). Advances each
 	 * tick at ShockVelocity(PeakOverpressure(Z(R))), so the front decelerates as it expands.
