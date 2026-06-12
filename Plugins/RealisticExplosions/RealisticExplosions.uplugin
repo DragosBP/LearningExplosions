@@ -16,6 +16,11 @@
 	"Installed": false,
 	"Modules": [
 		{
+			"Name": "RealisticExplosionsGPU",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		},
+		{
 			"Name": "RealisticExplosions",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
