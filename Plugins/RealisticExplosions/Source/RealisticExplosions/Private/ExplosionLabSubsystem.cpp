@@ -6,6 +6,8 @@
 #include "Engine/GameInstance.h"
 #include "Engine/Engine.h"        // GetWorldFromContextObject
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"      // Phase 5 Step 8 -- view distance for LOD
+#include "Camera/PlayerCameraManager.h"          // Phase 5 Step 8 -- GetCameraLocation
 #include "Kismet/GameplayStatics.h"
 
 void UExplosionLabSubsystem::RegisterExplosion(AExplosionEpicenter* Epicenter)
@@ -127,6 +129,65 @@ bool UExplosionLabSubsystem::IsPointInActiveAcousticGrid(const FVector& WorldPos
 		}
 	}
 	return false;
+}
+
+// ----- Phase 5 Step 8: acoustic LOD / concurrent-grid budget -----
+
+UExplosionLabSubsystem::FAcousticLODDecision UExplosionLabSubsystem::ResolveAcousticLOD(
+	int32 ActiveGridCount, int32 MaxGrids, double DistToView_m,
+	double Near_m, double Far_m, double MinFraction, int32 BaseCellBudget)
+{
+	FAcousticLODDecision Out;
+	// Concurrent-grid cap: once the active grids reach the cap, deny a NEW grid (analytical-only fallback).
+	// MaxGrids <= 0 disables the cap entirely.
+	if (MaxGrids > 0 && ActiveGridCount >= MaxGrids)
+	{
+		Out.bAllowGrid = false;
+		Out.CellBudget = 0;
+		return Out;
+	}
+	// Distance LOD: full budget within Near, MinFraction at/beyond Far, linear in between (floored at 1 cell).
+	const double Span = FMath::Max(Far_m - Near_m, KINDA_SMALL_NUMBER);
+	const double T    = FMath::Clamp((DistToView_m - Near_m) / Span, 0.0, 1.0);
+	const double Frac = FMath::Lerp(1.0, FMath::Clamp(MinFraction, 0.0, 1.0), T);
+	Out.bAllowGrid = true;
+	Out.CellBudget = FMath::Max(1, static_cast<int32>(FMath::FloorToInt(BaseCellBudget * Frac)));
+	return Out;
+}
+
+int32 UExplosionLabSubsystem::GetActiveAcousticGridCount() const
+{
+	int32 Count = 0;
+	for (const FAcousticLead& L : AcousticLeads)
+	{
+		if (L.Comp.IsValid())
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+UExplosionLabSubsystem::FAcousticLODDecision UExplosionLabSubsystem::ResolveAcousticLODForBlast(
+	const FVector& Pos, int32 BaseCellBudget) const
+{
+	const UExplosionLabDeveloperSettings* S = UExplosionLabDeveloperSettings::Get();
+	double DistToView_m = 0.0;   // no view (e.g. headless) -> treat as near -> full budget
+	if (const UGameInstance* GI = GetGameInstance())
+	{
+		if (const UWorld* W = GI->GetWorld())
+		{
+			if (const APlayerController* PC = W->GetFirstPlayerController())
+			{
+				if (const APlayerCameraManager* CM = PC->PlayerCameraManager)
+				{
+					DistToView_m = FVector::Dist(CM->GetCameraLocation(), Pos) * 0.01;   // cm -> m
+				}
+			}
+		}
+	}
+	return ResolveAcousticLOD(GetActiveAcousticGridCount(), S->MaxConcurrentAcousticGrids, DistToView_m,
+		S->AcousticLODNearDistance_m, S->AcousticLODFarDistance_m, S->AcousticLODMinFraction, BaseCellBudget);
 }
 
 void UExplosionLabSubsystem::PushPerfSample(const FExplosionPerfSample& Sample)

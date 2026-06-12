@@ -26,6 +26,24 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1000"))
 	int32 MaxVoxelCellsCeiling = 8000000;
 
+	/** Phase 5 Step 8 -- LOD: max number of CONCURRENT acoustic grids (one per shared cluster). A new lead
+	 *  over this cap falls back to ANALYTICAL-ONLY (Path B + GC throw still run; no voxel field). 0 = no cap. */
+	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0"))
+	int32 MaxConcurrentAcousticGrids = 3;
+
+	/** Phase 5 Step 8 -- LOD: blasts within this distance of the view camera get the FULL cell budget. */
+	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0.0", Units = "m"))
+	double AcousticLODNearDistance_m = 20.0;
+
+	/** Phase 5 Step 8 -- LOD: blasts at/beyond this distance get the smallest budget (AcousticLODMinFraction
+	 *  of MaxVoxelCells); between near and far the budget interpolates. Must be > AcousticLODNearDistance_m. */
+	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0.0", Units = "m"))
+	double AcousticLODFarDistance_m = 80.0;
+
+	/** Phase 5 Step 8 -- LOD: smallest fraction of the cell budget used for far blasts (coarser = cheaper). */
+	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0.01", ClampMax = "1.0"))
+	double AcousticLODMinFraction = 0.25;
+
 	/** Phase 5 Step 5b -- multi-blast clustering: two detonations within this RADIUS of each other AND the
 	 *  WINDOW below share ONE acoustic grid, so their pressure fields combine (instead of separate grids). */
 	UPROPERTY(EditAnywhere, config, Category = "Multi-blast", meta = (ClampMin = "0.0", Units = "m"))

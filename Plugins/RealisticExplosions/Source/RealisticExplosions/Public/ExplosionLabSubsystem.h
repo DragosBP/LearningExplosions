@@ -169,6 +169,28 @@ public:
 	/** True if WorldPos is inside ANY active acoustic grid (the analytical Path B defers in-grid bodies). */
 	bool IsPointInActiveAcousticGrid(const FVector& WorldPos) const;
 
+	// ----- Phase 5 Step 8: acoustic LOD / concurrent-grid budget -----
+
+	/** Outcome of the LOD decision for a would-be new acoustic lead. */
+	struct FAcousticLODDecision
+	{
+		bool  bAllowGrid = true;   // false -> analytical-only fallback (no voxel grid for this blast)
+		int32 CellBudget = 0;      // voxel-cell budget to use if allowed (>0)
+	};
+
+	/** PURE LOD policy (headless-testable; no world): deny a new grid once ActiveGridCount has reached
+	 *  MaxGrids (MaxGrids<=0 disables the cap), else scale the cell budget from BaseCellBudget (near) down
+	 *  to BaseCellBudget*MinFraction (far) by the view distance, floored at 1. */
+	static FAcousticLODDecision ResolveAcousticLOD(int32 ActiveGridCount, int32 MaxGrids, double DistToView_m,
+		double Near_m, double Far_m, double MinFraction, int32 BaseCellBudget);
+
+	/** Count of currently valid acoustic-grid leads (one per shared cluster). */
+	int32 GetActiveAcousticGridCount() const;
+
+	/** Resolve the LOD decision for a blast about to become a NEW lead at Pos: counts active grids, measures
+	 *  the player-camera distance (no view -> 0 = near/full), reads the dev settings, calls ResolveAcousticLOD. */
+	FAcousticLODDecision ResolveAcousticLODForBlast(const FVector& Pos, int32 BaseCellBudget) const;
+
 	// ----- Rolling performance buffer -----
 
 	/** Append a perf sample (called once per active solver tick). */

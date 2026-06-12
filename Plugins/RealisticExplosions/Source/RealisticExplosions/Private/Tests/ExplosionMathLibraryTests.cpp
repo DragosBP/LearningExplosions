@@ -2449,6 +2449,43 @@ bool FRX_PerfRing_RollingWindow::RunTest(const FString&)
 	return true;
 }
 
+// Phase 5 Step 8 -- the LOD decision is a PURE static (no world), so the cap + distance-scaling policy is
+// testable headlessly. The view-distance fetch + the runtime analytical-only fallback are PIE-verified.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_AcousticLOD_Decision,
+	"RealisticExplosions.Settings.AcousticLOD_Decision", RX_TEST_FLAGS)
+bool FRX_AcousticLOD_Decision::RunTest(const FString&)
+{
+	using FDecision = UExplosionLabSubsystem::FAcousticLODDecision;
+	const int32  Base = 250000;
+	const double Near = 20.0, Far = 80.0, MinFrac = 0.25;
+
+	// Over the concurrent-grid cap -> denied (analytical-only), budget 0.
+	const FDecision Over = UExplosionLabSubsystem::ResolveAcousticLOD(3, 3, 0.0, Near, Far, MinFrac, Base);
+	TestFalse(TEXT("at cap -> !bAllowGrid"), Over.bAllowGrid);
+	TestEqual(TEXT("at cap -> budget 0"), Over.CellBudget, 0);
+
+	// Under the cap + near (dist <= Near) -> full budget.
+	const FDecision NearD = UExplosionLabSubsystem::ResolveAcousticLOD(0, 3, 10.0, Near, Far, MinFrac, Base);
+	TestTrue(TEXT("near -> allowed"), NearD.bAllowGrid);
+	TestEqual(TEXT("near -> full budget"), NearD.CellBudget, Base);
+
+	// Under the cap + far (dist >= Far) -> smallest budget (~Base*MinFraction).
+	const FDecision FarD = UExplosionLabSubsystem::ResolveAcousticLOD(1, 3, 200.0, Near, Far, MinFrac, Base);
+	TestTrue(TEXT("far -> allowed"), FarD.bAllowGrid);
+	TestEqual(TEXT("far -> min-fraction budget"), FarD.CellBudget,
+		FMath::Max(1, static_cast<int32>(FMath::FloorToInt(Base * MinFrac))));
+
+	// Midway (dist = halfway) -> interpolated, strictly between the far and near budgets.
+	const FDecision MidD = UExplosionLabSubsystem::ResolveAcousticLOD(0, 3, 50.0, Near, Far, MinFrac, Base);
+	TestTrue(TEXT("mid > far budget"), MidD.CellBudget > FarD.CellBudget);
+	TestTrue(TEXT("mid < near budget"), MidD.CellBudget < NearD.CellBudget);
+
+	// MaxGrids <= 0 disables the cap entirely (always allowed even with many active grids).
+	const FDecision NoCap = UExplosionLabSubsystem::ResolveAcousticLOD(99, 0, 0.0, Near, Far, MinFrac, Base);
+	TestTrue(TEXT("MaxGrids=0 -> cap disabled, allowed"), NoCap.bAllowGrid);
+	return true;
+}
+
 // The inspector model is a plain UObject (no world), so the reflection walk + get/set + the critical
 // duplicate-isolation guarantee are testable headlessly.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ProfileInspectorModel_WalkAndEdit,

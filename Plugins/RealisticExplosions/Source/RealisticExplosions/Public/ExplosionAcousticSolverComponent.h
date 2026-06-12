@@ -162,6 +162,10 @@ private:
 	TArray<FAcousticSourceSpec> ClusterSources;
 	void RebuildSharedGrid();
 
+	// Phase 5 Step 8 -- LOD cell budget resolved when this comp becomes a lead (0 -> use MaxVoxelCells).
+	// Distance LOD shrinks it for far blasts; BuildAndVoxelize coarsens dx to fit.
+	int32 LODCellBudget = 0;
+
 	// Step 8b -- probe reverberation readout. The fine (per-solver-step) history lives on the worker;
 	// ReportProbe fetches it. ProbeHistory is kept only as a reset-tracked scratch buffer.
 	TArray<float> ProbeHistory;

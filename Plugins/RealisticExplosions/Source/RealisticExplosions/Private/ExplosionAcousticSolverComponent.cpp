@@ -208,8 +208,10 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center, 
 	// past what the CPU can step in real time. Cap N to the budget by COARSENING dx (extent preserved).
 	// Phase 4 Step 3 -- clamp the per-component budget by the project-wide ceiling (Project Settings ->
 	// Plugins -> Real Explosion) so no detonation can exceed the global CPU cap.
+	// Phase 5 Step 8 -- a far blast carries a reduced LOD budget (LODCellBudget > 0); near/no-view -> full.
+	const int32 BaseBudget = (LODCellBudget > 0) ? LODCellBudget : MaxVoxelCells;
 	const int64 Budget = FMath::Max<int64>(1,
-		FMath::Min<int64>(MaxVoxelCells, UExplosionLabDeveloperSettings::Get()->MaxVoxelCellsCeiling));
+		FMath::Min<int64>(BaseBudget, UExplosionLabDeveloperSettings::Get()->MaxVoxelCellsCeiling));
 	if ((int64)N * N * N > Budget)
 	{
 		const int32 NBudget = FMath::Max(1, (int32)FMath::Pow((double)Budget, 1.0 / 3.0));
@@ -365,6 +367,7 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	// and let it grow its grid to span us (its field then covers us). We run NO worker of our own, so the
 	// fields don't double-apply. No neighbour -> we become the lead and build exactly as before (the
 	// single-blast path is unchanged: a 1-source cluster).
+	LODCellBudget = 0;   // Phase 5 Step 8 -- default (full MaxVoxelCells) unless the LOD gate lowers it below
 	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
 	{
 		if (UExplosionAcousticSolverComponent* Lead = Lab->FindJoinableLead(Center))
@@ -373,6 +376,22 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 			Lead->JoinCluster(Center, EffectiveCharge_kgTNT, CachedChargeShape);
 			return;
 		}
+
+		// Phase 5 Step 8 -- LOD/budget gate (we are about to become a NEW lead). Over the concurrent-grid
+		// cap -> analytical-only fallback (the epicenter's Path B + GC throw still run; just no voxel field);
+		// otherwise take the distance-scaled cell budget so far blasts voxelize coarser.
+		const UExplosionLabSubsystem::FAcousticLODDecision LOD =
+			Lab->ResolveAcousticLODForBlast(Center, MaxVoxelCells);
+		if (!LOD.bAllowGrid)
+		{
+			StopSolverWorker();
+			Lab->UnregisterAcousticLead(this);
+			UE_LOG(LogTemp, Display,
+				TEXT("RX Acoustic: over grid budget (%d active) -> analytical-only for this blast."),
+				Lab->GetActiveAcousticGridCount());
+			return;
+		}
+		LODCellBudget = LOD.CellBudget;
 	}
 
 	ClusterSources.Reset();
