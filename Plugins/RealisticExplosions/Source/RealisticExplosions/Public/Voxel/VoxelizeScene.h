@@ -10,7 +10,7 @@ class AActor;
 struct FCollisionQueryParams;
 
 /**
- * Phase 3 (Step 5) -- voxelize scene geometry into an FDTD solid mask.
+ * voxelize scene geometry into an FDTD solid mask.
  *
  * The pure RasterizeSolidMask delegates the inside/outside test to a predicate, so the core is
  * headless-testable (synthetic predicate) and the engine-collision query lives only in the
@@ -34,7 +34,7 @@ namespace UE::RealisticExplosions::Voxel
 		float HalfExtent_cm, const FCollisionQueryParams& QueryParams);
 
 	/** Voxelize scene collision into OutSolid. World-dependent. IgnoreActors are excluded from the mask
-	 *  (markers/the epicenter must not become walls). Phase 5 Step 7f -- BOUNDED: ONE broadphase query gathers
+	 *  (markers/the epicenter must not become walls). BOUNDED: ONE broadphase query gathers
 	 *  the in-grid colliders, then the per-cell IsWorldPointSolid test runs ONLY over each collider's cell-AABB
 	 *  (mostly-air cells are never tested) -> identical mask, far fewer queries than a full-grid walk. */
 	void VoxelizeSceneIntoMask(const UWorld* World, const FExplosionVoxelGrid& Grid,

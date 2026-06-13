@@ -28,12 +28,12 @@ struct FExplosionPerfSample
 	UPROPERTY(BlueprintReadOnly, Category = "Real Explosion|Perf")
 	int32 ActiveExplosions = 0;
 
-	/** Average voxel FDTD step time (ms), reported by the acoustic worker (Step 6). */
+	/** Average voxel FDTD step time (ms), reported by the acoustic worker. */
 	UPROPERTY(BlueprintReadOnly, Category = "Real Explosion|Perf")
 	float VoxelStepMs = 0.0f;
 };
 
-/** HUD-ready formatted perf strings (Step 6) -- the Blueprint monitor binds these directly to TextBlocks. */
+/** HUD-ready formatted perf strings the Blueprint monitor binds these directly to TextBlocks. */
 USTRUCT(BlueprintType)
 struct FExplosionPerfReadout
 {
@@ -130,7 +130,7 @@ private:
 };
 
 /**
- * Phase 4 Step 4 -- runtime hub for the RealisticExplosions plugin. Owns the registry of active
+ * runtime hub for the RealisticExplosions plugin. Owns the registry of active
  * explosions, a rolling performance buffer (read by the perf-monitor widget), and a slow-motion
  * debug helper. One per UGameInstance; created automatically by the engine.
  */
@@ -140,7 +140,7 @@ class REALISTICEXPLOSIONS_API UExplosionLabSubsystem : public UGameInstanceSubsy
 	GENERATED_BODY()
 
 public:
-	// ----- Registry of active explosions -----
+	// Registry of active explosions -----
 
 	/** Register an epicenter as active (idempotent). Called at detonation. */
 	void RegisterExplosion(AExplosionEpicenter* Epicenter);
@@ -154,7 +154,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Real Explosion|Lab")
 	int32 GetActiveExplosionCount() const;
 
-	// ----- Phase 5 Step 5b: multi-blast acoustic clustering -----
+	// Multi-blast acoustic clustering -----
 
 	/** Register a component as an active acoustic-grid LEAD at Pos (stamped with the current world time). */
 	void RegisterAcousticLead(UExplosionAcousticSolverComponent* Comp, const FVector& Pos);
@@ -169,7 +169,7 @@ public:
 	/** True if WorldPos is inside ANY active acoustic grid (the analytical Path B defers in-grid bodies). */
 	bool IsPointInActiveAcousticGrid(const FVector& WorldPos) const;
 
-	// ----- Phase 5 Step 8: acoustic LOD / concurrent-grid budget -----
+	// Acoustic LOD / concurrent-grid budget -----
 
 	/** Outcome of the LOD decision for a would-be new acoustic lead. */
 	struct FAcousticLODDecision
@@ -191,7 +191,7 @@ public:
 	 *  the player-camera distance (no view -> 0 = near/full), reads the dev settings, calls ResolveAcousticLOD. */
 	FAcousticLODDecision ResolveAcousticLODForBlast(const FVector& Pos, int32 BaseCellBudget) const;
 
-	// ----- Rolling performance buffer -----
+	// Rolling performance buffer -----
 
 	/** Append a perf sample (called once per active solver tick). */
 	void PushPerfSample(const FExplosionPerfSample& Sample);
@@ -212,7 +212,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Real Explosion|Lab")
 	FExplosionPerfReadout GetPerfReadout() const;
 
-	// ----- Slow-motion debug helper -----
+	// Slow-motion debug helper -----
 
 	/** Set the global time dilation (convenience for inspecting blasts; 1.0 = normal speed). */
 	UFUNCTION(BlueprintCallable, Category = "Real Explosion|Lab")
@@ -225,7 +225,7 @@ private:
 	UPROPERTY()
 	TArray<TWeakObjectPtr<AExplosionEpicenter>> ActiveExplosions;
 
-	// Phase 5 Step 5b -- active acoustic-grid leads (one per shared grid). A new nearby detonation within
+	// active acoustic-grid leads (one per shared grid). A new nearby detonation within
 	// the cluster window joins the most-recent of these instead of building its own grid.
 	struct FAcousticLead
 	{

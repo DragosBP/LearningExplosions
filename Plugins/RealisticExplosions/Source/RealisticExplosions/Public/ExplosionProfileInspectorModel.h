@@ -61,7 +61,7 @@ struct FExplosionInspectorBinding
 };
 
 /**
- * Phase 4 Step 5 -- reflection-driven model behind the runtime parameter inspector. Duplicates a
+ * reflection-driven model behind the runtime parameter inspector. Duplicates a
  * UExplosionProfile (so the on-disk asset is NEVER mutated), enumerates its editable scalar properties
  * via TFieldIterator<FProperty> into Rows the Blueprint widget renders, and exposes typed get/set by
  * row index. Applying points an epicenter's Profile at the edited duplicate so the next detonation
@@ -87,7 +87,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Real Explosion|Inspector")
 	UExplosionProfile* GetEditedProfile() const { return EditedProfile; }
 
-	// ----- Typed get/set by row index (no-ops / zero on a type or index mismatch) -----
+	// Typed get/set by row index (no-ops / zero on a type or index mismatch) -----
 
 	UFUNCTION(BlueprintCallable, Category = "Real Explosion|Inspector")
 	double GetRowReal(int32 Index) const;

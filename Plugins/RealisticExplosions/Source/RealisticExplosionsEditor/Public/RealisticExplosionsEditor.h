@@ -4,7 +4,7 @@
 #include "Modules/ModuleInterface.h"
 
 /**
- * Phase 4 Step 7 -- editor-only module for the RealisticExplosions plugin. Registers:
+ * editor-only module for the RealisticExplosions plugin. Registers:
  *   - an IDetailCustomization for UExplosionProfile (derived read-only readouts),
  *   - a UFactory so profiles can be created from the content browser (auto-discovered),
  *   - an FComponentVisualizer that previews the charge axis + fireball size on the epicenter.

@@ -1,13 +1,13 @@
 #include "ExplosionLabSubsystem.h"
 
 #include "ExplosionEpicenter.h"
-#include "ExplosionAcousticSolverComponent.h"   // Phase 5 Step 5b -- acoustic-lead clustering
-#include "ExplosionLabDeveloperSettings.h"      // Phase 5 Step 5b -- cluster radius/window
+#include "ExplosionAcousticSolverComponent.h"   // acoustic-lead clustering
+#include "ExplosionLabDeveloperSettings.h"      // cluster radius/window
 #include "Engine/GameInstance.h"
 #include "Engine/Engine.h"        // GetWorldFromContextObject
 #include "Engine/World.h"
-#include "GameFramework/PlayerController.h"      // Phase 5 Step 8 -- view distance for LOD
-#include "Camera/PlayerCameraManager.h"          // Phase 5 Step 8 -- GetCameraLocation
+#include "GameFramework/PlayerController.h"      // view distance for LOD
+#include "Camera/PlayerCameraManager.h"          // GetCameraLocation
 #include "Kismet/GameplayStatics.h"
 
 void UExplosionLabSubsystem::RegisterExplosion(AExplosionEpicenter* Epicenter)
@@ -54,7 +54,7 @@ int32 UExplosionLabSubsystem::GetActiveExplosionCount() const
 	return Count;
 }
 
-// ----- Phase 5 Step 5b: multi-blast acoustic clustering -----
+// Multi-blast acoustic clustering -----
 
 void UExplosionLabSubsystem::RegisterAcousticLead(UExplosionAcousticSolverComponent* Comp, const FVector& Pos)
 {
@@ -131,7 +131,7 @@ bool UExplosionLabSubsystem::IsPointInActiveAcousticGrid(const FVector& WorldPos
 	return false;
 }
 
-// ----- Phase 5 Step 8: acoustic LOD / concurrent-grid budget -----
+// Acoustic LOD / concurrent-grid budget -----
 
 UExplosionLabSubsystem::FAcousticLODDecision UExplosionLabSubsystem::ResolveAcousticLOD(
 	int32 ActiveGridCount, int32 MaxGrids, double DistToView_m,
@@ -192,7 +192,7 @@ UExplosionLabSubsystem::FAcousticLODDecision UExplosionLabSubsystem::ResolveAcou
 
 void UExplosionLabSubsystem::PushPerfSample(const FExplosionPerfSample& Sample)
 {
-	// Phase 4 Step 6 -- fold in the latest worker-reported voxel step time, so the solver's per-frame
+	// fold in the latest worker-reported voxel step time, so the solver's per-frame
 	// sample carries it without the solver needing a reference to the acoustic component.
 	FExplosionPerfSample Folded = Sample;
 	Folded.VoxelStepMs = LatestVoxelStepMs;

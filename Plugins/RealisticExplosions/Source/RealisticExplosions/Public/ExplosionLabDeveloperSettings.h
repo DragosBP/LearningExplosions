@@ -26,66 +26,66 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1000"))
 	int32 MaxVoxelCellsCeiling = 8000000;
 
-	/** Phase 5 Step 8 -- LOD: max number of CONCURRENT acoustic grids (one per shared cluster). A new lead
+	/** LOD: max number of CONCURRENT acoustic grids (one per shared cluster). A new lead
 	 *  over this cap falls back to ANALYTICAL-ONLY (Path B + GC throw still run; no voxel field). 0 = no cap. */
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0"))
 	int32 MaxConcurrentAcousticGrids = 3;
 
-	/** Phase 5 Step 8 -- LOD: blasts within this distance of the view camera get the FULL cell budget. */
+	/** LOD: blasts within this distance of the view camera get the FULL cell budget. */
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0.0", Units = "m"))
 	double AcousticLODNearDistance_m = 20.0;
 
-	/** Phase 5 Step 8 -- LOD: blasts at/beyond this distance get the smallest budget (AcousticLODMinFraction
+	/** LOD: blasts at/beyond this distance get the smallest budget (AcousticLODMinFraction
 	 *  of MaxVoxelCells); between near and far the budget interpolates. Must be > AcousticLODNearDistance_m. */
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0.0", Units = "m"))
 	double AcousticLODFarDistance_m = 80.0;
 
-	/** Phase 5 Step 8 -- LOD: smallest fraction of the cell budget used for far blasts (coarser = cheaper). */
+	/** LOD: smallest fraction of the cell budget used for far blasts (coarser = cheaper). */
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0.01", ClampMax = "1.0"))
 	double AcousticLODMinFraction = 0.25;
 
-	/** Phase 5 Step 7d-3 -- run the acoustic FDTD on the GPU (compute shader) instead of the CPU worker
+	/** run the acoustic FDTD on the GPU (compute shader) instead of the CPU worker
 	 *  thread. Opt-in; the CPU solver stays the default + the headless parity oracle. The GPU path streams
 	 *  the blast across frames (no game-thread hitch) and drives the SAME throw/damage/probe consumers; its
 	 *  debug pressure-slice shows a STATIC peak reach-map (resolved once at blast end), not an animated wave. */
 	UPROPERTY(EditAnywhere, config, Category = "Performance")
 	bool bUseGPUAcousticSolver = false;
 
-	/** Phase 5 Step 7e -- GPU base voxel-cell budget (Nx*Ny*Nz) when bUseGPUAcousticSolver is on. Replaces the
+	/** GPU base voxel-cell budget (Nx*Ny*Nz) when bUseGPUAcousticSolver is on. Replaces the
 	 *  per-component MaxVoxelCells so the GPU runs a MUCH finer grid (more scene geometry in-grid) than the CPU
 	 *  could step in real time; LOD still scales it down for far blasts. CPU path keeps using MaxVoxelCells. */
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1000",
 		EditCondition = "bUseGPUAcousticSolver"))
 	int32 GPUVoxelCellBudget = 2000000;
 
-	/** Phase 5 Step 7e -- hard ceiling on a single GPU acoustic grid's voxel count (clamps GPUVoxelCellBudget;
+	/** hard ceiling on a single GPU acoustic grid's voxel count (clamps GPUVoxelCellBudget;
 	 *  the GPU equivalent of MaxVoxelCellsCeiling, set higher because the GPU can step far more cells). */
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1000",
 		EditCondition = "bUseGPUAcousticSolver"))
 	int32 GPUMaxVoxelCellsCeiling = 33554432;
 
-	/** Phase 5 Step 7e -- FDTD steps the GPU runner enqueues per game tick. Bigger = the blast resolves in
+	/** FDTD steps the GPU runner enqueues per game tick. Bigger = the blast resolves in
 	 *  fewer frames (snappier) but each frame's render graph is heavier; tune to the grid size + GPU. Render-
 	 *  thread work only, so it never hitches the game thread. */
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1",
 		EditCondition = "bUseGPUAcousticSolver"))
 	int32 GPUChunkSteps = 2048;
 
-	/** Phase 5 Step 5b -- multi-blast clustering: two detonations within this RADIUS of each other AND the
+	/** multi-blast clustering: two detonations within this RADIUS of each other AND the
 	 *  WINDOW below share ONE acoustic grid, so their pressure fields combine (instead of separate grids). */
 	UPROPERTY(EditAnywhere, config, Category = "Multi-blast", meta = (ClampMin = "0.0", Units = "m"))
 	double AcousticClusterRadius_m = 10.0;
 
-	/** Phase 5 Step 5b -- max time between detonations for them to cluster into one shared acoustic grid. */
+	/** max time between detonations for them to cluster into one shared acoustic grid. */
 	UPROPERTY(EditAnywhere, config, Category = "Multi-blast", meta = (ClampMin = "0.0", Units = "s"))
 	double AcousticClusterWindow_s = 0.1;
 
-	/** Phase 5 Step 6 -- weakly-nonlinear shock-on-shock: overlapping blast fields AMPLIFY (Mach stem)
+	/** weakly-nonlinear shock-on-shock: overlapping blast fields AMPLIFY (Mach stem)
 	 *  instead of just summing. Opt-in -- default off keeps the linear solver as the reference oracle. */
 	UPROPERTY(EditAnywhere, config, Category = "Multi-blast")
 	bool bNonlinearShockOnShock = false;
 
-	/** Phase 5 Step 6 -- strength of the nonlinear stiffness bump (0 = linear; ~0.5 weak). Kept small +
+	/** strength of the nonlinear stiffness bump (0 = linear; ~0.5 weak). Kept small +
 	 *  internally clamped so the local sound speed stays CFL-stable. */
 	UPROPERTY(EditAnywhere, config, Category = "Multi-blast", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	double NonlinearStrength = 0.5;

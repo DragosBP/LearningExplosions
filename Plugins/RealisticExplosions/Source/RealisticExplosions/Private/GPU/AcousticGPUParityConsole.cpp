@@ -1,4 +1,4 @@
-// Phase 5 Step 7b -- CPU/GPU parity harness for the acoustic FDTD leapfrog.
+// CPU/GPU parity harness for the acoustic FDTD leapfrog.
 // "RX.GPUParity [N]" runs the SAME initial field for N steps on the CPU FAcousticFDTDSolver (the oracle)
 // and on the GPU (DispatchLeapfrogBlocking, fed the CPU-computed coefficients), then logs the max relative
 // error. Lives in the runtime module so it can see the CPU solver AND call the GPU module's API. This is a
@@ -95,7 +95,7 @@ namespace
 
 static FAutoConsoleCommand GRXGPUParityCmd(
 	TEXT("RX.GPUParity"),
-	TEXT("Phase 5 Step 7b: run the FDTD leapfrog on CPU + GPU and log the max relative error (PASS if "
+	TEXT("Run the FDTD leapfrog on CPU + GPU and log the max relative error (PASS if "
 	     "< 1e-2). Optional arg: number of steps (default 60)."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{

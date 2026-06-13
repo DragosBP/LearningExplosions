@@ -1,8 +1,10 @@
-/.git
 /Intermediate
-/Saved
 /.vscode
-/Content
 /DerivedDataCache
+/Content
+/.git
+/Saved
+/.claude
 /Plugins/RealisticExplosions/Intermediate
 /Plugins/RealisticExplosions/Content
+/Plugins/RealisticExplosions/Shaders

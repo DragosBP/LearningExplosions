@@ -39,7 +39,7 @@ public:
 	TObjectPtr<UExplosionSolverComponent> Solver;
 
 	/**
-	 * Phase 3 acoustic (voxel FDTD) solver subobject, created in the constructor so it is present
+	 * acoustic (voxel FDTD) solver subobject, created in the constructor so it is present
 	 * without needing the editor "Add Component" dropdown. Configure it under "Acoustic Solver".
 	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Detonation")

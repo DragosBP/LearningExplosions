@@ -2,12 +2,12 @@
 
 #include "CoreMinimal.h"
 
-// Phase 5 Step 7b/7c -- plain C++ entry points to the GPU acoustic FDTD leapfrog. No UObjects / no Engine
-// types, so the gameplay module (and a console parity harness) can call it. Coefficients are computed
-// CPU-side and passed in, so the GPU never re-derives dt -> exact coefficient parity with the CPU solver.
+// Plain C++ entry points to the GPU acoustic FDTD leapfrog. No UObjects / no Engine types, so the
+// gameplay module (and the console parity harnesses) can call it. Coefficients are computed CPU-side and
+// passed in, so the GPU never re-derives dt -> exact coefficient parity with the CPU solver.
 namespace UE::RealisticExplosions::GPU
 {
-	// ===== 7b: linear core leapfrog (no source / ABC / nonlinear) =====
+	// ===== Linear core leapfrog (no source / ABC / nonlinear) =====
 
 	/** Grid + leapfrog coefficients. VelCoef = dt/(rho*dx); PreCoef = rho*c^2*dt/dx. */
 	struct FAcousticGPULeapfrogParams
@@ -28,7 +28,7 @@ namespace UE::RealisticExplosions::GPU
 		TConstArrayView<float> InitialPressure,
 		TArray<float>& OutPressure);
 
-	// ===== 7c: full blast (soft source + Mur ABC + nonlinear) =====
+	// ===== Full blast (soft source + Mur ABC + nonlinear) =====
 
 	/** One soft-source: cell + anisotropic Gaussian widths (cells) + axis (need not be normalised). */
 	struct FAcousticGPUSourceSpec
@@ -59,9 +59,9 @@ namespace UE::RealisticExplosions::GPU
 	/**
 	 * Run a full blast on the GPU: each step injects every source's soft Gaussian (scaled by its precomputed
 	 * per-step amplitude), then velocity -> [copy P->PrevP] -> pressure(+nonlinear) -> [Mur X/Y/Z]. Reads the
-	 * final Pressure back. BLOCKING -- the Step-7c parity harness; the per-frame runtime path is 7d.
+	 * final Pressure back. BLOCKING -- used by the parity harnesses; the per-frame runtime path is the job below.
 	 *
-	 * @param Amplitudes  flattened [step * Sources.Num() + sourceIndex]; size NumSteps*Sources.Num()
+	 * @param Amplitudes flattened [step * Sources.Num() + sourceIndex]; size NumSteps*Sources.Num()
 	 *                    (empty if Sources is empty). Precompute s(t)=FriedlanderPressure(t,...) CPU-side.
 	 * @return true on success.
 	 */
@@ -73,7 +73,7 @@ namespace UE::RealisticExplosions::GPU
 		TConstArrayView<float> Amplitudes,
 		TArray<float>& OutPressure);
 
-	// ===== 7d: full outputs for the gameplay path (throw + damage + probe) =====
+	// ===== Full outputs for the gameplay path (throw + damage + probe) =====
 
 	/** All blast outputs read back from the GPU. Arrays are filled only when requested (see DispatchBlastFull). */
 	struct FAcousticGPUBlastOutputs
@@ -89,10 +89,10 @@ namespace UE::RealisticExplosions::GPU
 	 * diffraction + drag), the per-cell PEAK |p| (damage), and a per-step PROBE history, and reads them all
 	 * back. BLOCKING.
 	 *
-	 * @param DragScale  G_drag * dt / c -- the drag (momentum-flux p*v, quadratic) term gain*scale.
-	 * @param DiffScale  G_diff * dt     -- the diffraction (positive-pressure p+ along v_hat, linear) term.
+	 * @param DragScale G_drag * dt / c -- the drag (momentum-flux p*v, quadratic) term gain*scale.
+	 * @param DiffScale G_diff * dt -- the diffraction (positive-pressure p+ along v_hat, linear) term.
 	 *                   Both only used when bAccumulateImpulse; pass DiffScale=0 for drag-only / legacy.
-	 * @param ProbeIdx   linear cell index to record each step (-1 = none).
+	 * @param ProbeIdx linear cell index to record each step (-1 = none).
 	 */
 	REALISTICEXPLOSIONSGPU_API bool DispatchBlastFull(
 		const FAcousticGPUBlastParams& Params,
@@ -106,7 +106,7 @@ namespace UE::RealisticExplosions::GPU
 		int32 ProbeIdx,
 		FAcousticGPUBlastOutputs& Out);
 
-	// ===== 7d-2: streaming job (persistent cross-frame GPU buffers, advanced K steps/frame) =====
+	// ===== Streaming job (persistent cross-frame GPU buffers, advanced K steps/frame) =====
 
 	/** Opaque streaming-blast job (defined in the .cpp; holds persistent pooled buffers + readbacks). */
 	class FAcousticGPUJob;

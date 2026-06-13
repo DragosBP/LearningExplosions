@@ -1,4 +1,4 @@
-// Phase 5 Step 7c -- CPU/GPU parity for a FULL blast (soft source + Mur ABC + nonlinear).
+// CPU/GPU parity for a FULL blast (soft source + Mur ABC + nonlinear).
 // "RX.GPUBlastParity [N]" runs a source-driven blast on the CPU (AdvanceBlast, the oracle) and on the GPU
 // (DispatchBlastBlocking, fed the CPU coefficients + precomputed per-step Friedlander amplitudes), then
 // logs the max relative error. Console/PIE check, NOT a headless test (GPU is inert under -nullrhi).
@@ -117,7 +117,7 @@ namespace
 
 static FAutoConsoleCommand GRXGPUBlastParityCmd(
 	TEXT("RX.GPUBlastParity"),
-	TEXT("Phase 5 Step 7c: CPU/GPU parity for a full blast (soft source + Mur ABC + nonlinear). LINEAR cases "
+	TEXT("CPU/GPU parity for a full blast (soft source + Mur ABC + nonlinear). LINEAR cases "
 	     "(nonlinear off) prove the kernels over the full horizon; NONLINEAR cases use a short horizon "
 	     "(rounding sensitivity). Optional arg: linear-case step count (default 80)."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)

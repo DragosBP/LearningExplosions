@@ -6,16 +6,16 @@
 		},
 		{
 			"name": "UE5",
-			"path": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+			"path": "/home/dragos/UnrealEngine"
 		}
 	],
 	"settings": {
 		"typescript.tsc.autoDetect": "off",
 		"npm.autoDetect": "off",
 		"terminal.integrated.env.linux": {
-			"PATH": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64:${env:PATH}",
-			"DOTNET_ROOT": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64",
-			"DOTNET_HOST_PATH": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64/dotnet",
+			"PATH": "/home/dragos/UnrealEngine/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64:${env:PATH}",
+			"DOTNET_ROOT": "/home/dragos/UnrealEngine/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64",
+			"DOTNET_HOST_PATH": "/home/dragos/UnrealEngine/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64/dotnet",
 			"DOTNET_MULTILEVEL_LOOKUP": "0",
 			"DOTNET_ROLL_FORWARD": "LatestMajor"
 		}
@@ -43,7 +43,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -63,7 +63,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -81,7 +81,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -98,7 +98,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -118,7 +118,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -136,7 +136,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -153,7 +153,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -173,7 +173,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -191,7 +191,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -208,7 +208,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -228,7 +228,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -246,7 +246,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -263,7 +263,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -283,7 +283,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -301,7 +301,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -318,7 +318,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -338,7 +338,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -356,7 +356,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -373,7 +373,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -393,7 +393,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -411,7 +411,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -428,7 +428,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -448,7 +448,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -466,7 +466,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -483,7 +483,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -503,7 +503,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -521,7 +521,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -538,7 +538,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -558,7 +558,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -576,7 +576,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -593,7 +593,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -613,7 +613,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -631,7 +631,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -648,7 +648,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -668,7 +668,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -686,7 +686,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -703,7 +703,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -723,7 +723,7 @@
 				],
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			},
 			{
@@ -741,7 +741,7 @@
 				"problemMatcher": "$msCompile",
 				"type": "shell",
 				"options": {
-					"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+					"cwd": "/home/dragos/UnrealEngine"
 				}
 			}
 		]
@@ -756,9 +756,9 @@
 				"preLaunchTask": "LearningExplosions Linux Debug Build",
 				"args": [
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
@@ -768,9 +768,9 @@
 				"preLaunchTask": "LearningExplosions Linux DebugGame Build",
 				"args": [
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
@@ -780,9 +780,9 @@
 				"preLaunchTask": "LearningExplosions Linux Development Build",
 				"args": [
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
@@ -792,9 +792,9 @@
 				"preLaunchTask": "LearningExplosions Linux Test Build",
 				"args": [
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
@@ -804,48 +804,48 @@
 				"preLaunchTask": "LearningExplosions Linux Shipping Build",
 				"args": [
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
 				"name": "Launch LearningExplosionsEditor (Debug)",
 				"request": "launch",
-				"program": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/Linux/UnrealEditor-Linux-Debug",
+				"program": "/home/dragos/UnrealEngine/Engine/Binaries/Linux/UnrealEditor-Linux-Debug",
 				"preLaunchTask": "LearningExplosionsEditor Linux Debug Build",
 				"args": [
 					"/home/dragos/Documents/Unreal Projects/LearningExplosions/LearningExplosions.uproject"
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
 				"name": "Launch LearningExplosionsEditor (DebugGame)",
 				"request": "launch",
-				"program": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/Linux/UnrealEditor-Linux-DebugGame",
+				"program": "/home/dragos/UnrealEngine/Engine/Binaries/Linux/UnrealEditor-Linux-DebugGame",
 				"preLaunchTask": "LearningExplosionsEditor Linux DebugGame Build",
 				"args": [
 					"/home/dragos/Documents/Unreal Projects/LearningExplosions/LearningExplosions.uproject"
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
 				"name": "Launch LearningExplosionsEditor (Development)",
 				"request": "launch",
-				"program": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/Linux/UnrealEditor",
+				"program": "/home/dragos/UnrealEngine/Engine/Binaries/Linux/UnrealEditor",
 				"preLaunchTask": "LearningExplosionsEditor Linux Development Build",
 				"args": [
 					"/home/dragos/Documents/Unreal Projects/LearningExplosions/LearningExplosions.uproject"
 				],
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4",
+				"cwd": "/home/dragos/UnrealEngine",
 				"type": "cppdbg",
-				"visualizerFile": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
+				"visualizerFile": "/home/dragos/UnrealEngine/Engine/Extras/VisualStudioDebugging/Unreal.natvis",
 				"showDisplayString": true
 			},
 			{
@@ -853,7 +853,7 @@
 				"type": "coreclr",
 				"request": "launch",
 				"preLaunchTask": "UnrealBuildTool Linux Development Build",
-				"program": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Build/BatchFiles/RunUBT.bat",
+				"program": "/home/dragos/UnrealEngine/Engine/Build/BatchFiles/RunUBT.bat",
 				"args": [
 					"-projectfiles",
 					"-vscode",
@@ -863,16 +863,16 @@
 					"-dotnet"
 				],
 				"env": {
-					"PATH": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64:${env:PATH}",
-					"DOTNET_ROOT": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64",
-					"DOTNET_HOST_PATH": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64/dotnet",
+					"PATH": "/home/dragos/UnrealEngine/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64:${env:PATH}",
+					"DOTNET_ROOT": "/home/dragos/UnrealEngine/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64",
+					"DOTNET_HOST_PATH": "/home/dragos/UnrealEngine/Engine/Binaries/ThirdParty/DotNet/8.0.412/linux-x64/dotnet",
 					"DOTNET_MULTILEVEL_LOOKUP": "0",
 					"DOTNET_ROLL_FORWARD": "LatestMajor"
 				},
 				"console": "internalConsole",
 				"internalConsoleOptions": "openOnSessionStart",
 				"stopAtEntry": false,
-				"cwd": "/home/dragos/Downloads/Linux_Unreal_Engine_5.7.4"
+				"cwd": "/home/dragos/UnrealEngine"
 			}
 		]
 	}

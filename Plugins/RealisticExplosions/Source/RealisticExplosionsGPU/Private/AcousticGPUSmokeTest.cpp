@@ -1,7 +1,7 @@
-// Phase 5 Step 7a -- GPU plumbing smoke test (compute-shader RHI path).
+// GPU plumbing smoke test (compute-shader RHI path).
 // Dispatches a trivial compute shader via RDG, reads the result back with FRHIGPUBufferReadback, and
 // logs PASS/FAIL by comparing against the exact expected values. This de-risks the GPU/Vulkan path on
-// THIS machine before the real FDTD kernels are ported (Step 7b+). Run from the console: "RX.GPUSmokeTest".
+// THIS machine before the real FDTD kernels are ported (+). Run from the console: "RX.GPUSmokeTest".
 // The CPU FAcousticFDTDSolver remains the default + headless oracle; this code never runs under -nullrhi.
 
 #include "CoreMinimal.h"
@@ -126,7 +126,7 @@ namespace UE::RealisticExplosions::GPU
 
 static FAutoConsoleCommand GRXGPUSmokeTestCmd(
 	TEXT("RX.GPUSmokeTest"),
-	TEXT("Phase 5 Step 7a: dispatch a trivial GPU compute shader + read it back; logs PASS/FAIL. "
+	TEXT("Dispatch a trivial GPU compute shader + read it back; logs PASS/FAIL. "
 	     "Optional arg: element count (default 256)."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{

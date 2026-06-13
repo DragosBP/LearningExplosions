@@ -17,7 +17,7 @@ namespace UE::RealisticExplosions::BlastInjury
 {
 	// Personnel blast-injury INCIDENT overpressure thresholds (Pa). These describe the TARGET's
 	// vulnerability (a human), not the charge, so they are constants here; per-target tuning is a
-	// Phase 4+ refinement. The damage ramp between them is a defensible simplification of the
+	// + refinement. The damage ramp between them is a defensible simplification of the
 	// probabilistic Bowen injury curves.
 	// Source: Bowen et al. (1968) blast-injury curves; UFC 3-340-02 personnel thresholds.
 	inline constexpr double Pso_InjuryThreshold_Pa = 35.0e3;   // injury onset (eardrum rupture)
@@ -59,8 +59,8 @@ enum class EBlastNegativePhaseModel : uint8
  * Burst geometry -- whether the charge detonates in free air (full spherical expansion) or on/near
  * the ground (hemispherical expansion). Selects which Karlos 2016 table is used for b(Z).
  *
- * FreeAir:  Karlos Table 1, spherical. Use when the charge is at least ~1.5 m off the ground.
- * Surface:  Karlos Table 2, hemispherical. Use when the charge is on the ground (HOB <= ~1.5 m).
+ * FreeAir: Karlos Table 1, spherical. Use when the charge is at least ~1.5 m off the ground.
+ * Surface: Karlos Table 2, hemispherical. Use when the charge is on the ground (HOB <= ~1.5 m).
  */
 UENUM(BlueprintType)
 enum class EBlastGeometry : uint8
@@ -72,7 +72,7 @@ enum class EBlastGeometry : uint8
 /**
  * Whether we want the free-flying wave (Incident) or the pressure on a reflecting surface (Reflected).
  *
- * Incident:  pressure as measured by a side-on probe in free air. Use when modeling the wave's
+ * Incident: pressure as measured by a side-on probe in free air. Use when modeling the wave's
  *            propagation or when applying loads via Chaos field velocities (the wave hasn't "hit"
  *            anything yet from the field's perspective).
  * Reflected: pressure measured on a face-on surface (wall, target plate). Always larger than incident
@@ -89,21 +89,21 @@ enum class EWaveTarget : uint8
  * Charge shape -- determines whether the spherical-equivalent approximation is sufficient or
  * whether directional corrections are needed.
  *
- * Step 2: all shapes are treated as spherical-equivalent (the underlying formulas assume spherical
- * symmetry). Directional models are scheduled for Phase 4 (parameter inspector step) where the
+ * : all shapes are treated as spherical-equivalent (the underlying formulas assume spherical
+ * symmetry). Directional models are scheduled for (parameter inspector step) where the
  * user can interactively choose shapes and immediately see the effect.
  *
- * Sphere:   default; current physics is fully accurate.
- * Cylinder: artillery shells, mortar bombs, pipe bombs. Phase 4 will add Held 1983 directional fit.
- * Plate:    flat slab charges. Phase 4 will add an aspect-ratio-dependent directional factor.
- * Shaped:   conical / shaped charges focused into a jet. Different physics regime; Phase 5 stretch.
+ * Sphere: default; current physics is fully accurate.
+ * Cylinder: artillery shells, mortar bombs, pipe bombs. will add Held 1983 directional fit.
+ * Plate: flat slab charges. will add an aspect-ratio-dependent directional factor.
+ * Shaped: conical / shaped charges focused into a jet. Different physics regime; stretch.
  */
 UENUM(BlueprintType)
 enum class EChargeShape : uint8
 {
 	Sphere     UMETA(DisplayName = "Sphere (default, fully modeled)"),
-	Cylinder   UMETA(DisplayName = "Cylinder (directional - implemented in Phase 4)"),
-	Plate      UMETA(DisplayName = "Plate (directional - implemented in Phase 4)"),
+	Cylinder   UMETA(DisplayName = "Cylinder (directional)"),
+	Plate      UMETA(DisplayName = "Plate (directional)"),
 	Shaped     UMETA(DisplayName = "Shaped charge (Munroe-effect forward jet)")
 };
 
@@ -119,9 +119,9 @@ struct REALISTICEXPLOSIONS_API FExplosiveProperties
 };
 
 /**
- * Charge physical geometry. In Step 2 the parameters are recorded but not yet used by the
+ * Charge physical geometry. In the parameters are recorded but not yet used by the
  * directional math -- only EChargeShape::Sphere produces the "true" formula result.
- * Phase 4 will wire LongestDimension_m, AspectRatio, and AxisDirection into the directional
+ * will wire LongestDimension_m, AspectRatio, and AxisDirection into the directional
  * shape factor returned by UExplosionMathLibrary::GetChargeShapeFactor().
  */
 USTRUCT(BlueprintType)
@@ -129,7 +129,7 @@ struct REALISTICEXPLOSIONS_API FChargeGeometry
 {
 	GENERATED_BODY()
 
-	/** Geometric shape of the explosive charge. Sphere is fully modeled; others fall back to spherical-equivalent in Step 2. */
+	/** Geometric shape of the explosive charge. Sphere is fully modeled; others fall back to spherical-equivalent in . */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Charge Geometry")
 	EChargeShape Shape = EChargeShape::Sphere;
 

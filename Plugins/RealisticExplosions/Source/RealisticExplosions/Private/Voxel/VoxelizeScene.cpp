@@ -1,7 +1,7 @@
 #include "Voxel/VoxelizeScene.h"
 #include "Engine/World.h"
-#include "Engine/OverlapResult.h"           // Phase 5 Step 7f -- FOverlapResult (bounded gather)
-#include "Components/PrimitiveComponent.h"  // Phase 5 Step 7f -- UPrimitiveComponent::Bounds
+#include "Engine/OverlapResult.h"           // FOverlapResult (bounded gather)
+#include "Components/PrimitiveComponent.h"  // UPrimitiveComponent::Bounds
 #include "CollisionShape.h"
 #include "CollisionQueryParams.h"
 #include "GameFramework/Actor.h"
@@ -51,7 +51,7 @@ void VoxelizeSceneIntoMask(const UWorld* World, const FExplosionVoxelGrid& Grid,
 	FCollisionQueryParams Params(FName(TEXT("RXVoxelize")), /*bTraceComplex*/ false);
 	Params.AddIgnoredActors(IgnoreActors);
 
-	// Phase 5 Step 7f -- a cell can only be SOLID where a collider is, i.e. inside some in-grid collider's
+	// a cell can only be SOLID where a collider is, i.e. inside some in-grid collider's
 	// bounds; the (mostly air) rest always tests 0. So gather the in-grid colliders with ONE broadphase
 	// query, then run the per-cell overlap test ONLY over each collider's cell-AABB (padded by a cell so
 	// boundary cells aren't missed). Identical mask to a full-grid walk, with queries proportional to the

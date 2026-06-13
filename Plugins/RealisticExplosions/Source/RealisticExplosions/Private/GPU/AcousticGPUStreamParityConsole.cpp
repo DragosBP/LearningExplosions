@@ -1,4 +1,4 @@
-// Phase 5 Step 7d-2 -- self-check that the STREAMING job (persistent cross-frame buffers, advanced in
+// self-check that the STREAMING job (persistent cross-frame buffers, advanced in
 // chunks) produces the SAME result as the one-graph DispatchBlastFull. "RX.GPUStreamParity [N]" runs the
 // same inputs both ways on the GPU and diffs the impulse field + final pressure -- they share AddFDTDStep,
 // so they must be identical (chunking only changes how many steps per graph, not the math). GPU-vs-GPU
@@ -121,7 +121,7 @@ namespace
 
 static FAutoConsoleCommand GRXGPUStreamParityCmd(
 	TEXT("RX.GPUStreamParity"),
-	TEXT("Phase 5 Step 7d-2: confirm the chunked streaming GPU job matches the one-graph DispatchBlastFull "
+	TEXT("Confirm the chunked streaming GPU job matches the one-graph DispatchBlastFull "
 	     "(impulse + final pressure). PASS if relErr < 1e-5. Optional arg: number of steps (default 80)."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{

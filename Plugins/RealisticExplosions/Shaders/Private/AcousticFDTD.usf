@@ -1,4 +1,4 @@
-// Phase 5 Step 7b/7c -- GPU port of the acoustic FDTD leapfrog. Mirrors the CPU FAcousticFDTDSolver
+// /7c -- GPU port of the acoustic FDTD leapfrog. Mirrors the CPU FAcousticFDTDSolver
 // EXACTLY so the two can be diffed for parity (RX.GPUParity / RX.GPUBlastParity). Index convention:
 // idx = i + Nx*(j + Ny*k). Vx[idx] is the -X face of cell idx; the +X face is Vx[idx+1]. Domain-edge
 // +faces read 0 (rigid). Solid cells carry no pressure; a face touching ANY solid cell stays 0.
@@ -41,7 +41,7 @@ float Amp;
 float MurK;
 uint  MurAxis;            // 0 = X faces, 1 = Y faces, 2 = Z faces
 
-// ---- StepVelocity: vface -= VelCoef * (p[cell] - p[neighbour-]); solid-touching faces -> 0. ----
+// StepVelocity: vface -= VelCoef * (p[cell] - p[neighbour-]); solid-touching faces -> 0. ----
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void MainVelocityCS(uint3 DTid : SV_DispatchThreadID)
 {
@@ -72,7 +72,7 @@ void MainVelocityCS(uint3 DTid : SV_DispatchThreadID)
 	}
 }
 
-// ---- StepPressure: p -= LocalPre * div(v); solid cells skip. 7c nonlinear: LocalPre = PreCoef*Factor. ----
+// StepPressure: p -= LocalPre * div(v); solid cells skip. 7c nonlinear: LocalPre = PreCoef*Factor. ----
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void MainPressureCS(uint3 DTid : SV_DispatchThreadID)
 {
@@ -108,8 +108,8 @@ void MainPressureCS(uint3 DTid : SV_DispatchThreadID)
 	Pressure[idx] -= LocalPre * Div;
 }
 
-// ---- Soft-source ellipsoid: Pressure += Amp * exp(-RPar^2/TwoPar2 - RPerp^2/TwoPerp2) over a (2R+1)^3
-//      box around (CellX,Y,Z). One thread per box cell (unique -> no race). Solid / out-of-bounds skip. ----
+// Soft-source ellipsoid: Pressure += Amp * exp(-RPar^2/TwoPar2 - RPerp^2/TwoPerp2) over a (2R+1)^3
+// box around (CellX,Y,Z). One thread per box cell (unique -> no race). Solid / out-of-bounds skip. ----
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void MainSourceCS(uint3 DTid : SV_DispatchThreadID)
 {
@@ -132,8 +132,8 @@ void MainSourceCS(uint3 DTid : SV_DispatchThreadID)
 	Pressure[idx] += Amp * W;
 }
 
-// ---- Mur 1st-order ABC on one axis' two faces: p_bnd = PrevP[interior] + K*(p[interior] - PrevP[bnd]).
-//      Run 3x (X then Y then Z) so RDG barriers reproduce the CPU's sequential per-face loops. ----
+// Mur 1st-order ABC on one axis' two faces: p_bnd = PrevP[interior] + K*(p[interior] - PrevP[bnd]).
+// Run 3x (X then Y then Z) so RDG barriers reproduce the CPU's sequential per-face loops. ----
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void MainMurCS(uint3 DTid : SV_DispatchThreadID)
 {
@@ -163,19 +163,19 @@ void MainMurCS(uint3 DTid : SV_DispatchThreadID)
 	}
 }
 
-// ===== Phase 5 Step 7d outputs (run AFTER the pressure step each frame) =====
+// ===== outputs (run AFTER the pressure step each frame) =====
 
 RWStructuredBuffer<float> ImpulseX;
 RWStructuredBuffer<float> ImpulseY;
 RWStructuredBuffer<float> ImpulseZ;
 RWStructuredBuffer<float> PeakField;
 RWStructuredBuffer<float> ProbeOut;
-float DragScale;    // G_drag * dt / c  (drag / momentum-flux term)
-float DiffScale;    // G_diff * dt      (diffraction / positive-pressure term)
+float DragScale;    // G_drag * dt / c (drag / momentum-flux term)
+float DiffScale;    // G_diff * dt (diffraction / positive-pressure term)
 int   ProbeIdx;     // -1 = no probe
 uint  StepIndex;    // current step (for ProbeOut[StepIndex])
 
-// Phase 5 -- UFC 3-340-02 total object loading per cell = DRAG (momentum-flux p*v, QUADRATIC) +
+// UFC 3-340-02 total object loading per cell = DRAG (momentum-flux p*v, QUADRATIC) +
 // DIFFRACTION (positive-pressure p+, LINEAR), both along the local propagation direction v_hat. Mirrors
 // AdvanceBlast's impulse loop EXACTLY (gains baked into DragScale/DiffScale): both terms are along v, so
 // they collapse to one scalar coefficient times v_centre. Drag uses SIGNED p (does not cancel); diffraction

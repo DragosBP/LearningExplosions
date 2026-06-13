@@ -17,12 +17,12 @@ class UDamageType;
  * geometry, waveform-model choice, and the calibration constant the solver uses to convert
  * Friedlander overpressure into Chaos field impulses.
  *
- * One UDataAsset instance ("DA_TNT_1kg", "DA_C4_2kg", ...) per reusable preset. The Step 5
+ * One UDataAsset instance ("DA_TNT_1kg", "DA_C4_2kg", ...) per reusable preset. The
  * solver component will take a TObjectPtr<UExplosionProfile> and read these values directly.
  *
  * Deliberately omitted (so a single profile is reusable across scenes):
  *   - EBlastGeometry (FreeAir vs Surface): derived per-detonation by the solver via a
- *     height-of-burst ray-cast (Phase 1 Step 5+).
+ *     height-of-burst ray-cast (+).
  *   - EWaveTarget (Incident vs Reflected): chosen at the call site based on intent
  *     (field force on chunks -> Incident; damage on walls -> Reflected).
  */
@@ -32,7 +32,7 @@ class REALISTICEXPLOSIONS_API UExplosionProfile : public UDataAsset
 	GENERATED_BODY()
 
 public:
-	// ===== Identification (used by the asset browser and the Phase 4 inspector) =====
+	// ===== Identification (used by the asset browser and the inspector) =====
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Display")
 	FText DisplayName;
@@ -60,9 +60,9 @@ public:
 	double CustomRelativeEffectiveness = 1.0;
 
 	/**
-	 * Physical shape of the charge. Step 2 / Step 4 use only Shape == Sphere (the underlying
+	 * Physical shape of the charge. / use only Shape == Sphere (the underlying
 	 * formulas assume spherical geometry). Directional models for Cylinder / Plate / Shaped
-	 * are scheduled for Phase 4 -- the fields here are recorded so existing call sites won't
+	 * are scheduled for the fields here are recorded so existing call sites won't
 	 * need API changes when the directional math lands.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Charge")
@@ -86,7 +86,7 @@ public:
 	 * "exposed area / chunk mass" ratio that Chaos's field application doesn't otherwise know
 	 * about.
 	 *
-	 * Calibration protocol (Phase 1 Step 8, once the solver + showcase scene exist):
+	 * Calibration protocol (once the solver + showcase scene exist):
 	 *   1. Place a reference rigid body (mass 50 kg, side 0.3 m) at 5 m from the detonation point.
 	 *   2. Detonate using this profile.
 	 *   3. Adjust VelocityGain until the observed throw matches Rigby et al. (2014) Table 2
@@ -100,10 +100,10 @@ public:
 			  meta = (DisplayName = "Velocity Gain (Pa to m/s, calibrated)", ClampMin = "0.0"))
 	double VelocityGain = 1.0e-4;
 
-	// ===== Visual effects (Phase 2) =====
+	// ===== Visual effects =====
 
 	/**
-	 * Niagara system spawned once per chunk break (Phase 2 Step 2) at FChaosBreakEvent.Location,
+	 * Niagara system spawned once per chunk break at FChaosBreakEvent.Location,
 	 * with User.DebrisVelocity (cm/s) and User.ChunkMass (kg) pushed from the break payload.
 	 * Optional: if unset, a break is a graceful no-op (no debris). Authored as NS_Debris.
 	 */
@@ -111,7 +111,7 @@ public:
 	TSoftObjectPtr<UNiagaraSystem> DebrisSystem;
 
 	/**
-	 * Shockwave shell Niagara system (Phase 2 Step 3). Spawned once per detonation, held, and
+	 * Shockwave shell Niagara system. Spawned once per detonation, held, and
 	 * driven each tick via User.Radius_cm (the integrated Rankine-Hugoniot shock-front radius)
 	 * and User.Intensity (overpressure ratio Pso/P0). Optional: if unset, no shell (graceful).
 	 */
@@ -119,7 +119,7 @@ public:
 	TSoftObjectPtr<UNiagaraSystem> ShockwaveSystem;
 
 	/**
-	 * Fireball Niagara system (Phase 2 Step 4). Spawned once at the epicenter on Detonate; its
+	 * Fireball Niagara system. Spawned once at the epicenter on Detonate; its
 	 * sphere radius is set ONCE via User.Radius_cm = FireballRadius(W)*100 (Brode 1959). The
 	 * flash + fade is the system's own animation. Optional: if unset, no fireball.
 	 */
@@ -127,22 +127,22 @@ public:
 	TSoftObjectPtr<UNiagaraSystem> FireballSystem;
 
 	/**
-	 * Rising dust mushroom column (Phase 2 Step 4). Spawned once at the epicenter, fire-and-forget
+	 * Rising dust mushroom column. Spawned once at the epicenter, fire-and-forget
 	 * (self-contained; no parameters). Optional: if unset, no dust column.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
 	TSoftObjectPtr<UNiagaraSystem> DustSystem;
 
 	/**
-	 * Material Parameter Collection published each tick during a blast (Phase 2 Step 5):
+	 * Material Parameter Collection published each tick during a blast:
 	 * Scalar ShockRadius_cm, Scalar Intensity (Pso/P0 clamped 0..1), Vector Origin_World.
-	 * Consumed by the NS_Shockwave shell refraction material now, and by Step 8 thermal
+	 * Consumed by the NS_Shockwave shell refraction material now, and by thermal
 	 * scorch later. Optional: if unset, nothing is published (graceful).
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Visual Effects")
 	TObjectPtr<UMaterialParameterCollection> BlastMPC;
 
-	// ===== Damage (Phase 2 Step 8) =====
+	// ===== Damage =====
 
 	/** Master toggle: deal thermal + overpressure damage to actors on detonation. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")

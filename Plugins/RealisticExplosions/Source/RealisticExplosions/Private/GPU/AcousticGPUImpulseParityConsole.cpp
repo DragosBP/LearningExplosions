@@ -1,4 +1,4 @@
-// Phase 5 Step 7d-1 -- CPU/GPU parity for the THROW output (per-cell momentum-flux impulse field) + the
+// CPU/GPU parity for the THROW output (per-cell momentum-flux impulse field) + the
 // probe history. "RX.GPUImpulseParity [N]" runs a source-driven blast on the CPU (AdvanceBlast, which
 // already integrates &OutImpulse + &OutProbe -- the oracle) and on the GPU (DispatchBlastFull), then logs
 // the max relative error of the impulse field + the probe series. LINEAR (nonlinear OFF, full horizon) so
@@ -26,7 +26,7 @@ namespace
 		FAcousticFDTDSolver CPU;
 		CPU.Init(Grid, Rho, C, 0.5);
 		CPU.SetAbsorbingBoundaries(true);   // Mur ABC (nonlinear OFF -> tight impulse parity)
-		// Phase 5 -- exercise BOTH impulse terms (drag + diffraction) so parity covers the full UFC formula.
+		// exercise BOTH impulse terms (drag + diffraction) so parity covers the full UFC formula.
 		CPU.ImpulseDragGain = 1.0;
 		CPU.ImpulseDiffGain = 0.5;
 
@@ -127,7 +127,7 @@ namespace
 
 static FAutoConsoleCommand GRXGPUImpulseParityCmd(
 	TEXT("RX.GPUImpulseParity"),
-	TEXT("Phase 5 Step 7d-1: CPU/GPU parity for the throw (per-cell impulse field) + the probe history, "
+	TEXT("CPU/GPU parity for the throw (per-cell impulse field) + the probe history, "
 	     "linear (nonlinear off). PASS if relErr < 1e-3. Optional arg: number of steps (default 80)."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{

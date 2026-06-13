@@ -6,8 +6,8 @@
 #include "ExplosionProfile.h"
 #include "ExplosionSolverComponent.h"
 #include "ExplosionAcousticSolverComponent.h"
-#include "ExplosionLabDeveloperSettings.h"   // Phase 4 Step 3: project-wide DefaultProfile fallback
-#include "ExplosionLabSubsystem.h"           // Phase 4 Step 4: register the active explosion
+#include "ExplosionLabDeveloperSettings.h"   // project-wide DefaultProfile fallback
+#include "ExplosionLabSubsystem.h"           // register the active explosion
 #include "Engine/Engine.h"            // GEngine (on-screen diagnostic messages)
 #include "Engine/World.h"
 #include "CollisionQueryParams.h"
@@ -20,7 +20,7 @@ AExplosionEpicenter::AExplosionEpicenter()
 	Solver = CreateDefaultSubobject<UExplosionSolverComponent>(TEXT("Solver"));
 	SetRootComponent(Solver);
 
-	// Phase 3 -- auto-create the acoustic (voxel FDTD) solver so it is present without the editor
+	// auto-create the acoustic (voxel FDTD) solver so it is present without the editor
 	// "Add Component" dropdown (which crashes on the NVIDIA 595 open driver). UActorComponent -> no
 	// scene attachment needed.
 	AcousticSolver = CreateDefaultSubobject<UExplosionAcousticSolverComponent>(TEXT("AcousticSolver"));
@@ -65,7 +65,7 @@ EBlastGeometry AExplosionEpicenter::DetectBurstGeometry() const
 
 void AExplosionEpicenter::Detonate()
 {
-	// Phase 4 Step 3 -- fall back to the project-wide DefaultProfile if this epicenter has none, so a
+	// fall back to the project-wide DefaultProfile if this epicenter has none, so a
 	// freshly-placed epicenter still detonates. Resolved BEFORE the solvers run, so both see one profile.
 	if (!Profile)
 	{
@@ -86,25 +86,25 @@ void AExplosionEpicenter::Detonate()
 		return;
 	}
 
-	// Phase 4 Step 4 -- register as an active explosion with the Lab subsystem (unregistered by the
+	// register as an active explosion with the Lab subsystem (unregistered by the
 	// solver when its blast window ends). Drives the runtime registry + perf/inspector tooling.
 	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
 	{
 		Lab->RegisterExplosion(this);
 	}
 
-	// Phase 4 Step 2 -- single source of truth for the active-blast window: drive BOTH paths from the
+	// single source of truth for the active-blast window: drive BOTH paths from the
 	// epicenter's BlastDuration_s so the analytical dispatch window and the acoustic FDTD can't desync.
 	Solver->MaxBlastDuration_s = BlastDuration_s;
 	const EBlastGeometry BurstGeometry = DetectBurstGeometry();
 	Solver->Detonate(Profile, GetActorLocation(), BurstGeometry);
 
-	// Phase 3 Step 7b -- start the voxel acoustic field WITH the detonation so its geometry-aware
+	// start the voxel acoustic field WITH the detonation so its geometry-aware
 	// forces + damage are synced to the blast (StartSolverWorker no-ops if the solver is disabled).
 	if (AcousticSolver)
 	{
 		AcousticSolver->BlastDuration_s = BlastDuration_s;
-		// Phase 5 -- hand the burst geometry over so the in-grid analytical throw magnitude matches Path B.
+		// hand the burst geometry over so the in-grid analytical throw magnitude matches Path B.
 		AcousticSolver->SetBurstGeometry(BurstGeometry);
 		AcousticSolver->StartSolverWorker(GetActorLocation());
 	}

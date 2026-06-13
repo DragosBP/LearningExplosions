@@ -3,8 +3,8 @@
 
 namespace UE::RealisticExplosions::Voxel
 {
-// Phase 5 Step 7d-3 -- derive a source's Friedlander time-history (Pso/Tplus/b from its charge + geometry,
-// at a small near-field reference radius) and its directional injection widths (Phase 5 Step 2: a rod
+// derive a source's Friedlander time-history (Pso/Tplus/b from its charge + geometry,
+// at a small near-field reference radius) and its directional injection widths (a rod
 // injects as a LINE -> broadside-strong, a plate as a DISC -> axial-strong, a sphere isotropic;
 // volume-preserving SigPar * SigPerp^2 == SigmaBase^3 so the shape redistributes energy, never adds). The
 // CPU worker (AdvanceBlast) and the GPU runner both call this -> one prep, no production drift.
@@ -33,15 +33,15 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> So
 	{
 		return;
 	}
-	// Step 8b -- fine-resolution probe: record the probe cell's pressure after each step.
+	// fine-resolution probe: record the probe cell's pressure after each step.
 	const bool bProbe = (OutProbe != nullptr)
 		&& Solver.Grid.InBounds(ProbeCell.X, ProbeCell.Y, ProbeCell.Z);
-	// Phase 2D -- per-cell impulse integral J(c) += (p*v)/c * dt, integrated at FDTD resolution.
+	// per-cell impulse integral J(c) += (p*v)/c * dt, integrated at FDTD resolution.
 	const bool bImpulse = (OutImpulse != nullptr) && (OutImpulse->Num() == Solver.Grid.NumCells());
 	const float dt_f = static_cast<float>(Solver.dt_s);
 
 	// Precompute EACH source's drive via the shared PrepareBlastSource helper -- the SAME prep the GPU
-	// runner uses (Phase 5 Step 7d-3), so the CPU and GPU production paths cannot drift. Constant over
+	// runner uses, so the CPU and GPU production paths cannot drift. Constant over
 	// the blast.
 	TArray<FPreparedBlastSource, TInlineAllocator<8>> Prep;
 	Prep.Reserve(Sources.Num());
@@ -71,17 +71,17 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> So
 		}
 		if (bImpulse)
 		{
-			// Phase 5 -- UFC 3-340-02 total object loading per cell = DRAG (momentum-flux, QUADRATIC) +
-			// DIFFRACTION (positive-pressure, LINEAR) specific impulse, both along the local propagation
-			// direction (geometry-aware: ~0 where p is shielded, directed along the diffracted wave). Gains
-			// baked in (the component sets ImpulseDragGain=AcousticForceGain, ImpulseDiffGain=VelocityGain)
-			// so the in-grid throw matches the analytical Path B throw at every charge:
-			//   J += DragScale*(p*v) + DiffScale*max(p,0)*v_hat,  DragScale=G_drag*dt/c, DiffScale=G_diff*dt
+			// Per-cell geometry-aware impulse field = DRAG (momentum-flux, quadratic) + DIFFRACTION
+			// (positive-pressure, linear), both along the local propagation direction (~0 where p is shielded,
+			// directed along the diffracted wave). The component applies this field for DIRECTION + SHIELDING
+			// only (normalized by the per-radius free-field envelope), with the throw magnitude coming from the
+			// analytical model -- so ImpulseDiffGain/ImpulseDragGain are an overall scale that cancels:
+			// J += DragScale*(p*v) + DiffScale*max(p,0)*v_hat, DragScale=ImpulseDragGain*dt/c, DiffScale=ImpulseDiffGain*dt
 			// Drag uses SIGNED p -- it does NOT cancel over the wave's passage (p and v reverse together so
 			// p*v stays outward), unlike integral(-grad p) dt which returns to ~0. Diffraction is positive-
-			// phase only (matches i+). Both terms are along v (v_vec = staggered face velocities averaged to
-			// the cell centre: Vx[i] is the -X face; +X face is Vx[i+1]; domain-edge faces rigid=0), so they
-			// collapse to one scalar coefficient times v.
+			// phase only. Both terms are along v (v_vec = staggered face velocities averaged to the cell
+			// centre: Vx[i] is the -X face; +X face is Vx[i+1]; domain-edge faces rigid=0), so they collapse
+			// to one scalar coefficient times v.
 			const FExplosionVoxelGrid& G = Solver.Grid;
 			const float invC = (Solver.SoundSpeed_mps > 0.0)
 				? static_cast<float>(1.0 / Solver.SoundSpeed_mps) : 0.0f;

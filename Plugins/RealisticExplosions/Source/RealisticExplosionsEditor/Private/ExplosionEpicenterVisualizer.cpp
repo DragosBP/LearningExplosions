@@ -25,7 +25,7 @@ void FExplosionEpicenterVisualizer::DrawVisualization(const UActorComponent* Com
 	// Fireball-size ring (orange) -- a quick "how big is this charge" read at edit time.
 	DrawWireSphere(PDI, Center, FLinearColor(1.0f, 0.45f, 0.0f), FireballRadius_cm, 32, SDPG_World, 1.5f);
 
-	// Charge AXIS arrow -- visualizes the directional charge (Step 1). Sphere = silver/inert; others cyan.
+	// Charge AXIS arrow -- visualizes the directional charge. Sphere = silver/inert; others cyan.
 	FVector Axis = Profile->Geometry.AxisDirection;
 	if (Axis.Normalize())
 	{

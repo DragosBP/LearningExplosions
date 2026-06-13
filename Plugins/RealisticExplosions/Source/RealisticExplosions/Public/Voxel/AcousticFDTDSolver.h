@@ -5,16 +5,16 @@
 #include "Voxel/ExplosionVoxelGrid.h"
 
 /**
- * Phase 3 (Step 2) -- linear acoustic FDTD solver on a staggered (Yee) grid with leapfrog time
+ * linear acoustic FDTD solver on a staggered (Yee) grid with leapfrog time
  * integration. Propagates a LINEAR acoustic field (the weakened blast wave) through the voxel grid;
- * the strong near-field shock stays analytical (Phase 2). Pure C++ (no UObject) -> headless-testable.
+ * the strong near-field shock stays analytical. Pure C++ (no UObject) -> headless-testable.
  *
  * Governing equations (linear acoustics, SI):
- *     dv/dt = -(1/rho) grad p ;   dp/dt = -rho c^2 div v
+ *     dv/dt = -(1/rho) grad p ; dp/dt = -rho c^2 div v
  * Staggered grid: pressure p at cell CENTRES, velocity components on cell FACES; leapfrog in time
  * (velocity half-step, pressure full step); 2nd-order central differences:
  *     vx[i] -= (dt/(rho dx)) (p[i] - p[i-1])
- *     p[i]  -= (rho c^2 dt/dx) ((vx[i+1]-vx[i]) + (vy..) + (vz..))
+ *     p[i] -= (rho c^2 dt/dx) ((vx[i+1]-vx[i]) + (vy..) + (vz..))
  * Stability (CFL / Courant): dt <= dx / (c sqrt(D)), D = active dimensions.
  *
  * Sources: Yee (1966) IEEE TAP 14:302; Virieux (1986) Geophysics 51:889 (velocity-stress);
@@ -23,18 +23,19 @@
  *
  * Units: the grid is in cm (world mapping); the solver works internally in SI (m, s, Pa, kg/m^3).
  * Convention: Vx[Index(i,j,k)] is the velocity on the -X face of cell (i,j,k) (between cells i-1 and
- * i); Vy / Vz analogously on the -Y / -Z faces. Domain-edge faces stay 0 (rigid) until Step 3.
+ * i); Vy / Vz analogously on the -Y / -Z faces. Domain-edge faces are rigid (0) unless absorbing
+ * (Mur 1st-order ABC) boundaries are enabled.
  */
 struct FAcousticFDTDSolver
 {
 	FExplosionVoxelGrid Grid;
 
-	TArray<float> Pressure;   // Pa,  cell-centred       (NumCells)
-	TArray<float> Vx;         // m/s, on -X cell faces   (NumCells)
-	TArray<float> Vy;         // m/s, on -Y cell faces   (NumCells)
-	TArray<float> Vz;         // m/s, on -Z cell faces   (NumCells; unused when Nz == 1)
+	TArray<float> Pressure;   // Pa, cell-centred (NumCells)
+	TArray<float> Vx;         // m/s, on -X cell faces (NumCells)
+	TArray<float> Vy;         // m/s, on -Y cell faces (NumCells)
+	TArray<float> Vz;         // m/s, on -Z cell faces (NumCells; unused when Nz == 1)
 
-	// Step 3 -- boundaries.
+	// boundaries.
 	TArray<uint8> Solid;         // 0 = air, 1 = solid (rigid wall); all-0 -> open air (no walls)
 	TArray<float> PrevPressure;  // p^n scratch for the Mur ABC (used only when absorbing)
 	bool bAbsorbingBoundaries = false;  // false = rigid outer edges; true = Mur 1st-order open ABC
@@ -46,7 +47,7 @@ struct FAcousticFDTDSolver
 	int32  Dimensions     = 3;     // active dimensions (axes with N > 1)
 	int64  StepCount      = 0;
 
-	// Phase 5 Step 6 -- weakly-NONLINEAR shock-on-shock (opt-in; default OFF = linear reference). The local
+	// weakly-NONLINEAR shock-on-shock (opt-in; default OFF = linear reference). The local
 	// stiffness scales as (P0 + p)/P0 = 1 + p/P0 (ideal-gas adiabatic c^2 = gamma*P/rho), CLAMPED so the
 	// local sound speed stays CFL-stable. Higher pressure -> faster wave -> steepening + overlap amplify.
 	bool   bNonlinear         = false;
@@ -54,12 +55,11 @@ struct FAcousticFDTDSolver
 	double NonlinearClamp     = 0.3;   // |p/P0| clamp -> bounds c_local for stability
 	double AmbientPressure_Pa = UE::RealisticExplosions::Atmosphere::P0_Pa;
 
-	// Phase 5 -- throw-coupling gains (gameplay) baked into the per-cell impulse integral when OutImpulse is
-	// accumulated: a DIFFRACTION term (LINEAR positive-pressure impulse p+ along v_hat) + a DRAG term
-	// (QUADRATIC momentum-flux p*v/c). Together = the UFC 3-340-02 total object loading, matching the
-	// analytical Path B throw so in-grid and out-of-grid scale identically with charge. Defaults (0, 1) =
-	// drag-only, unweighted (legacy / headless-test behaviour); the component sets them from the Profile's
-	// VelocityGain (diffraction) + the component's AcousticForceGain (drag).
+	// Per-cell impulse integral (accumulated into OutImpulse) carries a DIFFRACTION term (linear
+	// positive-pressure impulse p+ along v_hat) + a DRAG term (quadratic momentum-flux p*v/c), weighted by
+	// these gains. The component consumes the impulse field normalized for geometry only, so these are an
+	// overall scale that cancels; it sets both to 1. Defaults (0, 1) = drag-only, used by direct headless
+	// tests of AdvanceBlast.
 	double ImpulseDiffGain = 0.0;
 	double ImpulseDragGain = 1.0;
 
@@ -83,7 +83,7 @@ struct FAcousticFDTDSolver
 	void AddPressure(int32 i, int32 j, int32 k, float dP) { Pressure[Grid.Index(i, j, k)] += dP; }
 
 	/**
-	 * Phase 3 Step 4 -- inject an ADDITIVE (soft / transparent) Gaussian pressure blob around Center:
+	 * inject an ADDITIVE (soft / transparent) Gaussian pressure blob around Center:
 	 * Pressure[r] += Amplitude * exp(-r^2 / (2 sigma^2)) over a few-cell radius. Soft = it does NOT
 	 * scatter incoming / returning waves (unlike a hard overwrite), so it won't corrupt diffracted /
 	 * reflected returns. The blob is a few cells wide -> well-resolved (low dispersion). The TEMPORAL
@@ -93,7 +93,7 @@ struct FAcousticFDTDSolver
 	void AddSoftSource(const FIntVector& Center, double SigmaCells, float Amplitude);
 
 	/**
-	 * Phase 5 Step 2 -- ANISOTROPIC (ellipsoidal) soft source: an additive Gaussian blob with separate
+	 * ANISOTROPIC (ellipsoidal) soft source: an additive Gaussian blob with separate
 	 * widths ALONG the axis (SigmaParallel) and PERPENDICULAR to it (SigmaPerp). A PROLATE blob
 	 * (SigmaParallel > SigmaPerp) is a LINE source -> radiates broadside-strong (a rod charge); an
 	 * OBLATE blob (SigmaParallel < SigmaPerp) is a DISC -> radiates axial-strong (a plate). Equal widths
@@ -110,7 +110,7 @@ struct FAcousticFDTDSolver
 	/** Max |pressure| over the grid (NaN-aware: returns the running max which propagates NaN). */
 	float MaxAbsPressure() const;
 
-	// --- Step 3: boundaries ---
+	// Boundaries ---
 	/** Mark a cell solid/air (rigid wall). Caller guarantees in-bounds. */
 	void SetSolid(int32 i, int32 j, int32 k, bool bSolid) { Solid[Grid.Index(i, j, k)] = bSolid ? 1 : 0; }
 	bool IsSolid(int32 i, int32 j, int32 k) const { return Solid[Grid.Index(i, j, k)] != 0; }
@@ -118,7 +118,7 @@ struct FAcousticFDTDSolver
 	/** Switch the outer domain edges between rigid (false) and Mur 1st-order absorbing (true). */
 	void SetAbsorbingBoundaries(bool bEnable) { bAbsorbingBoundaries = bEnable; }
 
-	/** Phase 5 Step 6 -- enable the weakly-nonlinear stiffness term (Strength 0 = linear). */
+	/** enable the weakly-nonlinear stiffness term (Strength 0 = linear). */
 	void SetNonlinear(bool bEnable, double Strength) { bNonlinear = bEnable; NonlinearStrength = Strength; }
 
 	/** Mur 1st-order absorbing update on the open domain edges (called by Step when absorbing). */

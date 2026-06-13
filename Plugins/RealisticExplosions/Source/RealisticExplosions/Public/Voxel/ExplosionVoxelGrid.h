@@ -3,17 +3,17 @@
 #include "CoreMinimal.h"
 
 /**
- * Phase 3 (Step 1) -- a uniform, dimension-generic voxel grid for the acoustic FDTD solver.
+ * a uniform, dimension-generic voxel grid for the acoustic FDTD solver.
  *
  * Plain C++ value type (NO UObject) so the solver core can be unit-tested without a world, mirroring
- * the pure-function style of UExplosionMathLibrary. Later Phase 3 steps add the staggered velocity /
- * pressure fields and the leapfrog FDTD update on top of this grid; Step 1 is just the geometry +
+ * the pure-function style of UExplosionMathLibrary. Later steps add the staggered velocity /
+ * pressure fields and the leapfrog FDTD update on top of this grid; is just the geometry +
  * indexing every later step builds on.
  *
  * Conventions:
  *   - World units are centimetres (UE default).
  *   - Origin is the MIN corner of cell (0,0,0); a cell's sample point is its CENTRE.
- *   - Flat index runs i (X) fastest, then j (Y), then k (Z):  idx = i + Nx*(j + Ny*k).
+ *   - Flat index runs i (X) fastest, then j (Y), then k (Z): idx = i + Nx*(j + Ny*k).
  *   - Set Nz = 1 for a 2D (XY) slice; Z then collapses to a single layer.
  */
 struct FExplosionVoxelGrid

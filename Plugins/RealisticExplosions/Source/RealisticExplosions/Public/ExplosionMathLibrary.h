@@ -14,10 +14,10 @@
  * Primary sources:
  *   - Kinney & Graham, "Explosive Shocks in Air" 2nd ed. (Springer 1985), Ch. 5
  *   - Karlos, Solomos & Larcher (2016), IntJ Protective Structures 7(3): 409-429
- *     https://doi.org/10.1177/2041419616659572  (decay coefficient b(Z), Table 1)
+ *     https://doi.org/10.1177/2041419616659572 (decay coefficient b(Z), Table 1)
  *   - Kavicky et al. (2020), CBU Int. Conf. Proc. (Kinney-Graham Pso quote, Eq. 2)
  *   - Rigby, Tyas, Bennett, Clarke, Fay (2014), IntJ Protective Structures 5(1): 1-19
- *     https://doi.org/10.1260/2041-4196.5.1.1  (cubic + extended-Friedlander negative phase,
+ *     https://doi.org/10.1260/2041-4196.5.1.1 (cubic + extended-Friedlander negative phase,
  *     Teich coefficients alpha and C_r-, empirical p_r,min and i_r-)
  *   - Anderson, J.D. (2003), "Modern Compressible Flow" 3rd ed., McGraw-Hill, Ch. 7
  *     (Rankine-Hugoniot moving normal shock relations, Eqs. 7.20-7.22)
@@ -58,7 +58,7 @@ public:
 	static double GroundReflectedMass(double W_TNT_kg, bool bIsSurfaceBurst);
 
 	/**
-	 * Directional blast factor for non-spherical charges (Phase 4). A non-spherical charge is
+	 * Directional blast factor for non-spherical charges. A non-spherical charge is
 	 * anisotropic: a Cylinder sends more blast radially (side-on) than along its ends; a Plate sends
 	 * more along its face normal than edge-on. Modeled as the leading axisymmetric multipole term:
 	 *     f(dir) = 1 + Q * (sin^2(phi) - 2/3)
@@ -67,8 +67,8 @@ public:
 	 * shape REDISTRIBUTES blast energy, it does not create any. Q is set by Shape + AspectRatio:
 	 *   Cylinder: Q grows with L/D (radial/side-on lobe); for L/D < 1 (a disc) Q flips negative ->
 	 *             AXIAL lobe (energy directed along the axis).
-	 *   Plate:    negative Q (face-normal/broadside lobe); contrast grows with AspectRatio (~3x max).
-	 *   Shaped:   Munroe-effect FORWARD JET along +AxisDirection -- a von Mises-Fisher lobe (FRONT/BACK
+	 *   Plate: negative Q (face-normal/broadside lobe); contrast grows with AspectRatio (~3x max).
+	 *   Shaped: Munroe-effect FORWARD JET along +AxisDirection -- a von Mises-Fisher lobe (FRONT/BACK
 	 *             ASYMMETRIC, unlike the symmetric P2 shapes), energy-conserving (<f> = 1); jet sharpness
 	 *             from the cone half-angle (AspectRatio, rad). Sphere: 1.0 (isotropic, exact).
 	 * Returns 1.0 for a degenerate (near-zero) axis or receiver. ReceiverDirectionFromCharge points
@@ -138,7 +138,7 @@ public:
 	/**
 	 * Karlos 2016 decay coefficient b(Z), via the piecewise-polynomial fit in Tables 1 & 2.
 	 * Geometry (FreeAir / Surface) and Target (Incident / Reflected) pick which column is used.
-	 * Defaults to spherical free-air incident wave (the Phase 1 free-air pillar case).
+	 * Defaults to spherical free-air incident wave (the free-air pillar case).
 	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
 			  meta = (DisplayName = "Decay Coefficient b(Z) (Karlos)", AdvancedDisplay = "Geometry,Target"))
@@ -149,7 +149,7 @@ public:
 	/**
 	 * Alternative path to b: invert the Karlos Eq. 2 / Rigby Eq. 6 impulse relation iteratively.
 	 *
-	 *     i+ = Pso * T+ * ( b - 1 + exp(-b) ) / b^2
+	 *     i+ = Pso * T+ * (b - 1 + exp(-b) ) / b^2
 	 *
 	 * Given any consistent (Pso, T+, i+) triplet, solve for b such that the Friedlander positive
 	 * lobe integrates exactly to the supplied i+. More flexible than the Karlos polynomial fit
@@ -168,7 +168,7 @@ public:
 	static double PositiveImpulse(double Pso_Pa, double PositiveDuration_s, double b);
 
 	/**
-	 * Phase 5 -- drag (momentum-flux) specific impulse: i_drag = integral_0^T+ p(t)^2 / (rho0 * c0^2) dt
+	 * drag (momentum-flux) specific impulse: i_drag = integral_0^T+ p(t)^2 / (rho0 * c0^2) dt
 	 * over the Friedlander positive lobe. In free air the voxel field's integral (p*v)/c dt reduces to
 	 * exactly this (v = p/(rho*c) => p*v/c = p^2/(rho*c^2)), so the analytical (out-of-grid) drag matches
 	 * the in-grid voxel drag with the SAME gain. QUADRATIC in Pso (p^2), vs the LINEAR PositiveImpulse
@@ -223,8 +223,8 @@ public:
 	 * including the suction tail. Uses alpha(Z) (Rigby Eq. 9) for both phases and amplifies the
 	 * t > T+ region by C_r-(Z) (Rigby Eq. 8) to better match empirical peak underpressure.
 	 *
-	 * For 0 <= t <= T+:    P = Pso * (1 - t/T+) * exp(-alpha * t/T+)
-	 * For t > T+:          P = C_r- * Pso * (1 - t/T+) * exp(-alpha * t/T+)   (naturally negative)
+	 * For 0 <= t <= T+: P = Pso * (1 - t/T+) * exp(-alpha * t/T+)
+	 * For t > T+: P = C_r- * Pso * (1 - t/T+) * exp(-alpha * t/T+) (naturally negative)
 	 *
 	 * Does NOT preserve empirical negative impulse exactly; do not pair with NegativeDuration().
 	 * Natural cutoff is wherever the curve approaches zero (t ~ 4..5 T+).

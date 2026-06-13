@@ -1,5 +1,5 @@
-// Phase 5 Step 7a -- trivial GPU compute smoke test. Confirms the plugin's compute + RDG + readback
-// path works on this machine's RHI/Vulkan BEFORE the real FDTD kernels are ported (Step 7b+).
+// trivial GPU compute smoke test. Confirms the plugin's compute + RDG + readback
+// path works on this machine's RHI/Vulkan BEFORE the real FDTD kernels are ported (+).
 // Writes OutputBuffer[i] = InScale * i + InBias so the CPU readback can verify an exact expected value.
 
 #include "/Engine/Public/Platform.ush"

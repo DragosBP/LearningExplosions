@@ -23,14 +23,14 @@ void FAcousticFDTDSolver::Init(const FExplosionVoxelGrid& InGrid, double InDensi
 	Grid.AllocateScalar(Vz);
 	Grid.AllocateScalar(PrevPressure);
 
-	// Step 3 -- solid mask (all air by default -> no walls, identical to Step 2).
+	// solid mask (all air by default -> no walls, identical to ).
 	Solid.Reset();
 	Solid.SetNumZeroed(Grid.NumCells());
 }
 
 void FAcousticFDTDSolver::StepVelocity()
 {
-	// dv/dt = -(1/rho) grad p  ->  vface -= (dt/(rho dx)) * (p[cell] - p[neighbour-]).
+	// dv/dt = -(1/rho) grad p -> vface -= (dt/(rho dx)) * (p[cell] - p[neighbour-]).
 	const double VelCoef = dt_s / (Density_kgm3 * dx_m);
 	const int32 Nx = Grid.Nx, Ny = Grid.Ny, Nz = Grid.Nz;
 	const bool b3D = (Nz > 1);
@@ -70,7 +70,7 @@ void FAcousticFDTDSolver::StepVelocity()
 
 void FAcousticFDTDSolver::StepPressure()
 {
-	// dp/dt = -rho c^2 div v  ->  p -= (rho c^2 dt/dx) * ((vx[+x]-vx[-x]) + (vy..) + (vz..)).
+	// dp/dt = -rho c^2 div v -> p -= (rho c^2 dt/dx) * ((vx[+x]-vx[-x]) + (vy..) + (vz..)).
 	const double PreCoef = Density_kgm3 * SoundSpeed_mps * SoundSpeed_mps * dt_s / dx_m;
 	const int32 Nx = Grid.Nx, Ny = Grid.Ny, Nz = Grid.Nz;
 	const bool b3D = (Nz > 1);
@@ -102,7 +102,7 @@ void FAcousticFDTDSolver::StepPressure()
 			Div += static_cast<double>(VzPlus - VzMinus);
 		}
 
-		// Phase 5 Step 6 -- weakly-nonlinear: the local stiffness rises with pressure (c^2 ~ (P0+p)/P0), so
+		// weakly-nonlinear: the local stiffness rises with pressure (c^2 ~ (P0+p)/P0), so
 		// high-pressure regions propagate faster -> shocks steepen and overlapping shocks AMPLIFY (Mach
 		// stem). Clamped so c_local stays CFL-stable. bNonlinear=false -> bit-identical to the linear path.
 		double LocalPre = PreCoef;

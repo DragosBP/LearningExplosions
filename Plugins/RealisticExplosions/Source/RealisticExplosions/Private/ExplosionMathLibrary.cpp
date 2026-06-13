@@ -9,15 +9,15 @@ using namespace UE::RealisticExplosions::Atmosphere;
 // ===== Karlos 2016 polynomial coefficients =====
 // Source: Karlos, Solomos & Larcher (2016), Int. J. Protective Structures 7(3).
 // https://journals.sagepub.com/doi/pdf/10.1177/2041419616659572
-// Functional form (paper Eq. 7): log10(b) = sum_i (Ci * U^i),  U = K0 + K1 * log10(Z)
+// Functional form (paper Eq. 7): log10(b) = sum_i (Ci * U^i), U = K0 + K1 * log10(Z)
 //
 // Table 1 -- Spherical free-air burst:
-//   Region 1: 0.4 <= Z < 2.0 m/kg^(1/3)
-//   Region 2: 2.0 <= Z < 40.0
+// Region 1: 0.4 <= Z < 2.0 m/kg^(1/3)
+// Region 2: 2.0 <= Z < 40.0
 //
 // Table 2 -- Hemispherical surface burst:
-//   Region 1: 0.4 <= Z < 2.5 m/kg^(1/3)
-//   Region 2: 2.5 <= Z < 40.0
+// Region 1: 0.4 <= Z < 2.5 m/kg^(1/3)
+// Region 2: 2.5 <= Z < 40.0
 //
 // All four (Geometry x Target) combinations are tabulated below. The polynomial order varies
 // per fit (the paper picks N so the residual stays within 3% of the iterative solution); we
@@ -26,7 +26,7 @@ using namespace UE::RealisticExplosions::Atmosphere;
 
 namespace
 {
-	// ----- Table 1: Spherical free-air burst, INCIDENT -----
+	// Table 1: Spherical free-air burst, INCIDENT -----
 	constexpr double K0_S_Inc_R1 = -1.21918;
 	constexpr double K1_S_Inc_R1 = -1.02211;
 	constexpr double C_S_Inc_R1[17] = {
@@ -44,9 +44,9 @@ namespace
 		 15.76656, -17.02748, -16.90636
 	};
 
-	// ----- Table 1: Spherical free-air burst, REFLECTED -----
+	// Table 1: Spherical free-air burst, REFLECTED -----
 	//
-	// KNOWN ISSUE (SCOPED FIX -- Step 12) -- numerical instability in R1 Reflected polynomial:
+	// KNOWN ISSUE (SCOPED FIX) -- numerical instability in R1 Reflected polynomial:
 	//
 	// The coefficients below match Karlos 2016 Table 1, column 2, exactly (verified against the
 	// published PDF). However the degree-13 fit with K1 = -2.1578 (~2x the magnitude of the K1
@@ -59,13 +59,13 @@ namespace
 	// Paper-quoted continuity check: b(2.0-, FreeAir, Reflected) = 3.70, b(2.0+) = 3.69. Our R2
 	// Reflected polynomial reproduces 3.69 correctly; only R1 Reflected is broken.
 	//
-	// SCOPED FIX (Step 12): DecayCoefficient() no longer evaluates this R1 polynomial. For free-air
+	// SCOPED FIX: DecayCoefficient() no longer evaluates this R1 polynomial. For free-air
 	// reflected Z < 2.0 it HOLDS b at the stable R2-Reflected boundary value (~3.69, matching the
 	// paper's quoted 3.70) -- a conservative, Karlos-cited near-field approximation. The coefficients
 	// are retained for reference. FRX_Karlos_Boundary_SphericalReflected now HARD-asserts the held
 	// value; FRX_Karlos_ReflectedNeverUnderflows guards against any underflow.
 	//
-	// FUTURE (Phase 2D): replace with Kingery-Bulmash 1984 reflected pressure + impulse polynomials
+	// FUTURE: replace with Kingery-Bulmash 1984 reflected pressure + impulse polynomials
 	// (the underlying dataset Karlos fitted, better-conditioned) for a true near-field reflected b,
 	// once reflected structural loading drives live damage. Needs careful real-coefficient sourcing
 	// (Swisdak 1994) + geometry-basis handling (KB hemispherical-surface vs our free-air-spherical).
@@ -85,7 +85,7 @@ namespace
 		  2.68134,   0.41271
 	};
 
-	// ----- Table 2: Hemispherical surface burst, INCIDENT -----
+	// Table 2: Hemispherical surface burst, INCIDENT -----
 	constexpr double K0_H_Inc_R1 = -1.207;
 	constexpr double K1_H_Inc_R1 = -0.6075;
 	constexpr double C_H_Inc_R1[18] = {
@@ -104,7 +104,7 @@ namespace
 		  0.06951
 	};
 
-	// ----- Table 2: Hemispherical surface burst, REFLECTED -----
+	// Table 2: Hemispherical surface burst, REFLECTED -----
 	constexpr double K0_H_Ref_R1 = -1.39431;
 	constexpr double K1_H_Ref_R1 = -1.131;
 	constexpr double C_H_Ref_R1[12] = {
@@ -177,7 +177,7 @@ double UExplosionMathLibrary::GroundReflectedMass(double W_TNT_kg, bool bIsSurfa
 
 namespace
 {
-	// Quadrupole-gain ceilings for the directional shape factor (Phase 4). Calibrated so the
+	// Quadrupole-gain ceilings for the directional shape factor. Calibrated so the
 	// side-on/axial (cylinder) and normal/edge (plate) contrasts land in the experimental band:
 	// cylinders show radial overpressure growing with L/D, ~2x at moderate L/D and a few-x ceiling for
 	// long rods (Knock & Davies 2015; "Blast loads ... cylindrical shells ... charge orientations,"
@@ -185,13 +185,13 @@ namespace
 	constexpr double GMAX_CYL   = 0.9;   // side/axial -> ~2x at L/D=3, saturating ~3.25x for long rods
 	constexpr double GMAX_PLATE = 1.2;   // normal/edge -> up to ~3x at high aspect
 
-	// Phase 5 Step 2 -- acoustic-source elongation E = sigma_par/sigma_perp, clamped so the ellipsoidal
+	// acoustic-source elongation E = sigma_par/sigma_perp, clamped so the ellipsoidal
 	// FDTD source stays a few cells (well-resolved, not spanning a coarse grid). E>1 prolate/line (rod),
 	// E<1 oblate/disc (plate). Bounds picked for clear-but-compact directivity on the test/preview grids.
 	constexpr double MIN_SRC_E = 0.5;   // most-oblate disc (plate)
 	constexpr double MAX_SRC_E = 2.5;   // most-prolate line (long rod)
 
-	// Phase 5 Step 4 -- shaped-charge forward JET, modeled as a von Mises-Fisher angular lobe of
+	// shaped-charge forward JET, modeled as a von Mises-Fisher angular lobe of
 	// concentration kappa (the spherical analog of a Gaussian; its spherical mean is EXACTLY 1, so it is
 	// energy-conserving like the P2 shapes). kappa = 1/(cone half-angle)^2: a tighter cone -> a sharper,
 	// stronger forward jet, clamped. Sources: Birkhoff/MacDougall/Pugh/Taylor (1948) J.Appl.Phys.19;
@@ -206,7 +206,7 @@ double UExplosionMathLibrary::GetChargeShapeFactor(const FChargeGeometry& Geomet
 	// f(dir) = 1 + Q * (sin^2(phi) - 2/3), where phi is the angle between the charge axis and the
 	// receiver direction. (sin^2 - 2/3) = -(2/3) P2(cos phi) is the P2 Legendre term -- its mean over
 	// the sphere is 0, so <f> = 1 EXACTLY: the shape REDISTRIBUTES the blast, it does not add energy.
-	//   Q > 0 -> equatorial (side-on) lobe;  Q < 0 -> polar (axial) lobe;  Q = 0 -> isotropic (sphere).
+	// Q > 0 -> equatorial (side-on) lobe; Q < 0 -> polar (axial) lobe; Q = 0 -> isotropic (sphere).
 	// LongestDimension_m is a near-field quantity and does not enter this far-field angular factor.
 	// Sources: Held 1983; Knock & Davies 2015; Sci. Reports 13 (2023); Zhao 2021; UFC 3-340-02.
 	FVector Axis = Geometry.AxisDirection;
@@ -294,10 +294,10 @@ double UExplosionMathLibrary::ShockVelocity(double Pso)
 	// Source: Rankine-Hugoniot relations for a moving normal shock in an ideal gas.
 	// Derivation in Anderson, J.D. (2003) "Modern Compressible Flow: With Historical Perspective"
 	// 3rd ed., McGraw-Hill, Ch. 7. Specifically:
-	//   Eq. 7.16:  p2/p1 = 1 + 2*gamma/(gamma+1) * (M_s^2 - 1)        (pressure jump in terms of shock Mach)
-	//   Eq. 7.17:  M_s^2 = 1 + (gamma+1)/(2*gamma) * (p2/p1 - 1)      (inverted, shock Mach in terms of pressure jump)
+	// Eq. 7.16: p2/p1 = 1 + 2*gamma/(gamma+1) * (M_s^2 - 1) (pressure jump in terms of shock Mach)
+	// Eq. 7.17: M_s^2 = 1 + (gamma+1)/(2*gamma) * (p2/p1 - 1) (inverted, shock Mach in terms of pressure jump)
 	// Substituting p2/p1 - 1 = Pso/P0 (Pso is gauge / over-pressure, not absolute):
-	//   Us = c0 * M_s = c0 * sqrt( 1 + (gamma + 1) / (2 * gamma) * (Pso / P0) )
+	// Us = c0 * M_s = c0 * sqrt(1 + (gamma + 1) / (2 * gamma) * (Pso / P0) )
 	// Equivalent forms appear in Liepmann & Roshko (1957) Ch. 2, Whitham (1974), and Kinney-Graham (1985).
 	const double Ratio = Pso / P0_Pa;
 	return c0_mps * FMath::Sqrt(1.0 + ((Gamma + 1.0) / (2.0 * Gamma)) * Ratio);
@@ -315,8 +315,8 @@ double UExplosionMathLibrary::PeakOverpressure(double Z)
 {
 	// Source: Kinney-Graham (1985), quoted verbatim in Kavicky 2020 Eq. (2).
 	// https://www.dlubal.com/en/support-and-learning/support/formulas/000875
-	//   Pso(Z) = P0 * 808 * (1 + (Z/4.5)^2)
-	//          / [ sqrt(1+(Z/0.048)^2) * sqrt(1+(Z/0.32)^2) * sqrt(1+(Z/1.35)^2) ]
+	// Pso(Z) = P0 * 808 * (1 + (Z/4.5)^2)
+	// / [ sqrt(1+(Z/0.048)^2) * sqrt(1+(Z/0.32)^2) * sqrt(1+(Z/1.35)^2) ]
 	const double num = 1.0 + FMath::Square(Z / 4.5);
 	const double d1  = FMath::Sqrt(1.0 + FMath::Square(Z / 0.048));
 	const double d2  = FMath::Sqrt(1.0 + FMath::Square(Z / 0.32));
@@ -328,9 +328,9 @@ double UExplosionMathLibrary::PositiveDuration(double Z, double W_TNT_kg)
 {
 	// Source: Zhou-Wang-Li (2019), equivalent to Kinney-Graham tabulation within 1%.
 	// https://www.researchgate.net/publication/347166681_ANALYSIS_OF_MATHEMATICAL_RELATIONS_FOR_CALCULATION_OF_EXPLOSION_WAVE_OVERPRESSURE
-	//   t+ / W^(1/3) [ms/kg^(1/3)]
-	//     = 980 * (1 + (Z/0.54)^10)
-	//     / [ (1 + (Z/0.02)^3) * (1 + (Z/0.74)^6) * sqrt(1 + (Z/6.9)^2) ]
+	// t+ / W^(1/3) [ms/kg^(1/3)]
+	// = 980 * (1 + (Z/0.54)^10)
+	// / [ (1 + (Z/0.02)^3) * (1 + (Z/0.74)^6) * sqrt(1 + (Z/6.9)^2) ]
 	const double num = 1.0 + FMath::Pow(Z / 0.54, 10.0);
 	const double d1  = 1.0 + FMath::Pow(Z / 0.02,  3.0);
 	const double d2  = 1.0 + FMath::Pow(Z / 0.74,  6.0);
@@ -371,11 +371,11 @@ double UExplosionMathLibrary::DecayCoefficient(double Z, EBlastGeometry Geometry
 		{
 			if (Z < Z_BOUNDARY_SPHERICAL)
 			{
-				// Step 12 -- the Karlos R1-Reflected polynomial is numerically ill-conditioned here
+				// the Karlos R1-Reflected polynomial is numerically ill-conditioned here
 				// (underflows to ~0; see the KNOWN ISSUE note above). Per the paper's own quoted
 				// continuity value b(2.0-,reflected)=3.70, HOLD b at the stable R2-Reflected boundary
 				// value (R2 evaluated at Z=2.0 -> ~3.69) through this near-field region until
-				// Kingery-Bulmash is embedded (Phase 2D). Conservative + Karlos-cited.
+				// Kingery-Bulmash is embedded. Conservative + Karlos-cited.
 				const double Tb = FMath::LogX(10.0, Z_BOUNDARY_SPHERICAL);  // log10(2.0)
 				Y = EvalPoly(K0_S_Ref_R2 + K1_S_Ref_R2 * Tb, C_S_Ref_R2);
 			}
@@ -417,7 +417,7 @@ double UExplosionMathLibrary::DecayCoefficient(double Z, EBlastGeometry Geometry
 		}
 	}
 
-	// Step 12 -- wide defensive clamp: catches any future polynomial underflow/overflow without
+	// wide defensive clamp: catches any future polynomial underflow/overflow without
 	// masking normal values (physical b is ~[1, 6]).
 	return FMath::Clamp(FMath::Pow(10.0, Y), 0.01, 50.0);
 }
@@ -425,7 +425,7 @@ double UExplosionMathLibrary::DecayCoefficient(double Z, EBlastGeometry Geometry
 double UExplosionMathLibrary::PositiveImpulse(double Pso, double Tplus, double b)
 {
 	// Source: Rigby 2014 Eq. 6 (analytic integral of Friedlander over [0, T+]).
-	//   i+ = Pso * T+ * (1/b - (1 - exp(-b))/b^2)
+	// i+ = Pso * T+ * (1/b - (1 - exp(-b))/b^2)
 	if (b <= 0.0 || Tplus <= 0.0)
 	{
 		return 0.0;
@@ -462,7 +462,7 @@ double UExplosionMathLibrary::DynamicPressureImpulse(double Pso, double Tplus, d
 double UExplosionMathLibrary::DecayCoefficientFromImpulse(double Pso, double Tplus, double Iplus)
 {
 	// Source: Karlos 2016 Eq. 2 / Rigby 2014 Eq. 6 (same form), solved iteratively for b.
-	//   i+ = Pso * T+ * ( b - 1 + exp(-b) ) / b^2
+	// i+ = Pso * T+ * (b - 1 + exp(-b) ) / b^2
 	// Equivalent to (1/b - (1 - exp(-b))/b^2). Bisection on b in [0.01, 20] since this is the
 	// physically meaningful range; 50 iterations gives well below 1e-9 precision.
 	if (Pso <= 0.0 || Tplus <= 0.0 || Iplus <= 0.0)
@@ -560,14 +560,14 @@ double UExplosionMathLibrary::NegativeImpulse(double Z, double W_TNT_kg)
 		i_per_W13_kPa_ms = 434.0 * FMath::Pow(Z, -0.842);
 	}
 	const double i_kPa_ms = i_per_W13_kPa_ms * FMath::Pow(W_TNT_kg, 1.0 / 3.0);
-	// kPa.ms -> Pa.s :  *1e3 (kPa -> Pa)  *  *1e-3 (ms -> s)  =  *1.0  (kept explicit for clarity)
+	// kPa.ms -> Pa.s : *1e3 (kPa -> Pa) * *1e-3 (ms -> s) = *1.0 (kept explicit for clarity)
 	return i_kPa_ms;
 }
 
 double UExplosionMathLibrary::NegativeDuration(double Z, double W_TNT_kg)
 {
 	// Source: Rigby 2014 -- derived so cubic-lobe integral matches empirical negative impulse.
-	//   T- = 16 * i_r- / (9 * |p_r,min|)
+	// T- = 16 * i_r- / (9 * |p_r,min|)
 	const double Pmin = PeakUnderpressure(Z);
 	if (Pmin <= 0.0)
 	{
@@ -593,8 +593,8 @@ double UExplosionMathLibrary::FriedlanderPressure(double t, double Pso, double T
 double UExplosionMathLibrary::NegativePhasePressureCubic(double t, double Pmin_Pa, double Tminus)
 {
 	// Source: Granstrom / Rigby 2014 Eq. 12.
-	//   P(s) = -Pmin * 6.75 * s * (1-s)^2,  s = t / Tminus in [0,1]
-	//   Peaks at s = 1/3 with value -Pmin.  Pmin must be the positive |p_r,min| value.
+	// P(s) = -Pmin * 6.75 * s * (1-s)^2, s = t / Tminus in [0,1]
+	// Peaks at s = 1/3 with value -Pmin. Pmin must be the positive |p_r,min| value.
 	if (t < 0.0 || t > Tminus || Tminus <= 0.0)
 	{
 		return 0.0;
@@ -606,10 +606,10 @@ double UExplosionMathLibrary::NegativePhasePressureCubic(double t, double Pmin_P
 double UExplosionMathLibrary::ExtendedFriedlanderTeich(double t, double Pso, double Tplus, double Z)
 {
 	// Source: Teich & Gebbeken (2010), reformulated in Rigby 2014 Eq. 10.
-	//   alpha = 1.5 * Z^(-0.38)         (Rigby Eq. 9)
-	//   C_r-  = (1.9*Z - 0.45) / Z      (Rigby Eq. 8)
-	//   P(t) = scale(t) * (1 - t/T+) * exp(-alpha * t/T+)
-	//   scale = Pso for t <= T+,  C_r- * Pso for t > T+
+	// alpha = 1.5 * Z^(-0.38) (Rigby Eq. 9)
+	// C_r- = (1.9*Z - 0.45) / Z (Rigby Eq. 8)
+	// P(t) = scale(t) * (1 - t/T+) * exp(-alpha * t/T+)
+	// scale = Pso for t <= T+, C_r- * Pso for t > T+
 	// The (1 - t/T+) factor naturally goes negative for t > T+ -> suction phase.
 	if (t < 0.0 || Tplus <= 0.0)
 	{
@@ -626,7 +626,7 @@ double UExplosionMathLibrary::ExtendedFriedlanderTeich(double t, double Pso, dou
 
 double UExplosionMathLibrary::FireballRadius(double W_TNT_kg)
 {
-	// Source: Brode (1959), Phys. of Fluids 2(2): 217.  Rf ~ 0.28 * W^(1/3) [m]
+	// Source: Brode (1959), Phys. of Fluids 2(2): 217. Rf ~ 0.28 * W^(1/3) [m]
 	return (W_TNT_kg > 0.0) ? (0.28 * FMath::Pow(W_TNT_kg, 1.0 / 3.0)) : 0.0;
 }
 
@@ -634,13 +634,13 @@ double UExplosionMathLibrary::FireballRadius(double W_TNT_kg)
 //
 // The analytical model deliberately does NOT inject a secondary compression front from the
 // suction phase rebound. Rationale:
-//   1. For free-air spherical bursts the secondary-shock amplitude is roughly 5-10% of primary
-//      Pso and dissipates within ~3 positive-phase durations -- visually subtle and difficult
-//      to validate against open-literature data.
-//   2. For confined volumes (the Phase 3 bunker scene with the voxel acoustic solver), the
-//      rebound is captured naturally by the wave equation; no analytical injection needed.
-//      This is one of the architectural justifications for the hybrid analytical+voxel design.
-//   3. Closed-form analytical secondary-shock models for incident-spherical bursts are not
-//      well-established in the open literature; injecting one would require empirical
-//      curve-fitting outside Karlos/Rigby and would be hard to defend in a thesis context.
+// 1. For free-air spherical bursts the secondary-shock amplitude is roughly 5-10% of primary
+// Pso and dissipates within ~3 positive-phase durations -- visually subtle and difficult
+// to validate against open-literature data.
+// 2. For confined volumes (the bunker scene with the voxel acoustic solver), the
+// rebound is captured naturally by the wave equation; no analytical injection needed.
+// This is one of the architectural justifications for the hybrid analytical+voxel design.
+// 3. Closed-form analytical secondary-shock models for incident-spherical bursts are not
+// well-established in the open literature; injecting one would require empirical
+// curve-fitting outside Karlos/Rigby and would be hard to defend in a thesis context.
 

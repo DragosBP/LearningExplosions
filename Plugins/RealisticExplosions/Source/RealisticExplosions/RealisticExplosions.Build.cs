@@ -33,11 +33,11 @@ public class RealisticExplosions : ModuleRules
 				"ChaosCore",
 				"ChaosSolverEngine",
 				"FieldSystemEngine",
-				// Step 7: UGeometryCollectionComponent + OnChaosBreakEvent for cluster strain
+				// : UGeometryCollectionComponent + OnChaosBreakEvent for cluster strain
 				// dispatch + break-event subscription.
 				"GeometryCollectionEngine",
 				"Niagara",
-				// Phase 4 Step 3: UExplosionLabDeveloperSettings : UDeveloperSettings (project-wide
+				// : UExplosionLabDeveloperSettings : UDeveloperSettings (project-wide
 				// defaults under Project Settings -> Plugins -> Real Explosion).
 				"DeveloperSettings",
 			}
@@ -51,7 +51,7 @@ public class RealisticExplosions : ModuleRules
 				"Engine",
 				"Slate",
 				"SlateCore",
-				// Phase 5 Step 7b: the GPU acoustic FDTD dispatch API (DispatchLeapfrogBlocking). The GPU
+				// : the GPU acoustic FDTD dispatch API (DispatchLeapfrogBlocking). The GPU
 				// module loads at PostConfigInit (before this Default-phase module), so this dep is valid.
 				"RealisticExplosionsGPU",
 				// ... add private dependencies that you statically link with here ...

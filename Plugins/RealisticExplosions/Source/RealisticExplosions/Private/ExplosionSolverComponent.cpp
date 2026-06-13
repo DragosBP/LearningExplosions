@@ -10,28 +10,28 @@
 #include "Engine/Engine.h"                  // GEngine (on-screen diagnostic messages)
 #include "Engine/OverlapResult.h"           // full FOverlapResult definition (forward-declared in WorldCollision.h)
 #include "Engine/World.h"                   // GetWorld(), OverlapMultiByObjectType
-#include "GeometryCollection/GeometryCollectionComponent.h"           // Step 7 -- SetNotifyBreaks + OnChaosBreakEvent
-#include "ExplosionAcousticSolverComponent.h"                          // Phase 3 Step 7 -- in-grid Path B deferral
-#include "ExplosionLabSubsystem.h"                                     // Phase 5 Step 5b -- shared-grid in-grid query
-#include "GeometryCollection/GeometryCollectionSimulationTypes.h"   // Step 8c -- EGeometryCollectionPhysicsTypeEnum
-#include "GeometryCollection/GeometryCollectionObject.h"            // Step 5c -- UGeometryCollection (rest collection)
-#include "GeometryCollection/GeometryCollection.h"                  // Step 5c -- FGeometryCollection (leaf Children)
-#include "Physics/Experimental/ChaosEventType.h"                    // Step 7 -- FChaosBreakEvent payload
-#include "NiagaraFunctionLibrary.h"   // Phase 2 Step 2 -- SpawnSystemAtLocation
-#include "NiagaraComponent.h"         // Phase 2 Step 2 -- SetVariableVec3 / SetVariableFloat
-#include "NiagaraSystem.h"            // Phase 2 Step 2 -- UNiagaraSystem (DebrisSystem soft ref)
-#include "Materials/MaterialParameterCollection.h"          // Phase 2 Step 5 -- BlastMPC asset
-#include "Materials/MaterialParameterCollectionInstance.h"  // Phase 2 Step 5 -- Set*ParameterValue
-#include "Kismet/GameplayStatics.h"                          // Phase 2 Step 8 -- ApplyRadialDamageWithFalloff / ApplyDamage
-#include "ExplosionDamageTypes.h"                            // Phase 2 Step 8 -- thermal / blast damage types
-#include "ExplosionLabDeveloperSettings.h"                   // Phase 4 Step 3 -- master debug gate
-#include "ExplosionEpicenter.h"                              // Phase 4 Step 4 -- owner cast for registry
-#include "ExplosionLabSubsystem.h"                           // Phase 4 Step 4 -- registry + perf buffer
-#include "HAL/PlatformTime.h"                                // Phase 4 Step 4 -- per-tick perf timing
+#include "GeometryCollection/GeometryCollectionComponent.h"           // SetNotifyBreaks + OnChaosBreakEvent
+#include "ExplosionAcousticSolverComponent.h"                          // in-grid Path B deferral
+#include "ExplosionLabSubsystem.h"                                     // shared-grid in-grid query
+#include "GeometryCollection/GeometryCollectionSimulationTypes.h"   // EGeometryCollectionPhysicsTypeEnum
+#include "GeometryCollection/GeometryCollectionObject.h"            // UGeometryCollection (rest collection)
+#include "GeometryCollection/GeometryCollection.h"                  // FGeometryCollection (leaf Children)
+#include "Physics/Experimental/ChaosEventType.h"                    // FChaosBreakEvent payload
+#include "NiagaraFunctionLibrary.h"   // SpawnSystemAtLocation
+#include "NiagaraComponent.h"         // SetVariableVec3 / SetVariableFloat
+#include "NiagaraSystem.h"            // UNiagaraSystem (DebrisSystem soft ref)
+#include "Materials/MaterialParameterCollection.h"          // BlastMPC asset
+#include "Materials/MaterialParameterCollectionInstance.h"  // Set*ParameterValue
+#include "Kismet/GameplayStatics.h"                          // ApplyRadialDamageWithFalloff / ApplyDamage
+#include "ExplosionDamageTypes.h"                            // thermal / blast damage types
+#include "ExplosionLabDeveloperSettings.h"                   // master debug gate
+#include "ExplosionEpicenter.h"                              // owner cast for registry
+#include "ExplosionLabSubsystem.h"                           // registry + perf buffer
+#include "HAL/PlatformTime.h"                                // per-tick perf timing
 
 namespace
 {
-	// Phase 4 Step 3 -- project-wide master gate for all C++ debug draws (Project Settings ->
+	// project-wide master gate for all C++ debug draws (Project Settings ->
 	// Plugins -> Real Explosion). ANDed into every debug-draw / on-screen-message condition below.
 	static bool MasterDebugEnabled()
 	{
@@ -59,20 +59,20 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	SimTime_s              = 0.0;
 	EffectiveCharge_kgTNT  = InProfile->GetEffectiveTNTMass_kg();
 
-	// Phase 3 Step 7 -- cache the sibling acoustic solver (if any) so Path B can defer in-grid bodies.
+	// cache the sibling acoustic solver (if any) so Path B can defer in-grid bodies.
 	AcousticSibling = GetOwner() ? GetOwner()->FindComponentByClass<UExplosionAcousticSolverComponent>() : nullptr;
-	// Phase 5 Step 5b -- cache the Lab subsystem so Path B can also defer bodies inside a SHARED cluster grid.
+	// cache the Lab subsystem so Path B can also defer bodies inside a SHARED cluster grid.
 	CachedLab = UExplosionLabSubsystem::Get(this);
 	if (InGeometry == EBlastGeometry::Surface)
 	{
 		EffectiveCharge_kgTNT = UExplosionMathLibrary::GroundReflectedMass(EffectiveCharge_kgTNT, true);
 	}
 
-	// Step 7 -- bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
+	// bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
 	// fire HandleGCBreakEvent. Idempotent: skips any GC we've already bound to.
 	SubscribeToNearbyGCs();
 
-	// Phase 5 Step 5c -- shove any ALREADY-loose debris (chunks freed by a PRIOR blast) outward from this
+	// shove any ALREADY-loose debris (chunks freed by a PRIOR blast) outward from this
 	// detonation. Fresh crumbles from THIS blast stay on the per-chunk break path (no double-push: an
 	// intact GC's leaves are clustered/disabled right now, so the scan no-ops on them).
 	if (bPushLooseDebris)
@@ -80,16 +80,16 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		PushLooseDebris();
 	}
 
-	// Step 8c -- reset per-detonation crumble tracking so each GC fires its CrumbleActiveClusters
+	// reset per-detonation crumble tracking so each GC fires its CrumbleActiveClusters
 	// exactly once when this blast's wave arrives. Stale entries from a previous detonation would
 	// otherwise prevent the same GC from breaking on the new shot.
 	CrumbledGCs.Reset();
 	PendingChunkLaunches.Reset();
 
-	// Phase 2D fix -- reset per-body Path B impulse staging (outward push + inward suction, once each).
+	// fix -- reset per-body Path B impulse staging (outward push + inward suction, once each).
 	BodyImpulseStage.Reset();
 
-	// Phase 2 Step 3 -- start the shock front at the fireball surface (Brode 1959) so the wave
+	// start the shock front at the fireball surface (Brode 1959) so the wave
 	// detaches from a physical radius rather than a singular Z=0, then (re)spawn the held shell.
 	// The front is integrated each tick in TickComponent; the shell reads it via User.Radius_cm.
 	ShockFrontRadius_m = UExplosionMathLibrary::FireballRadius(EffectiveCharge_kgTNT);
@@ -108,7 +108,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		}
 	}
 
-	// Phase 2 Step 4 -- one-shot fireball (Brode radius) at the epicenter. Fire-and-forget
+	// one-shot fireball (Brode radius) at the epicenter. Fire-and-forget
 	// (bAutoDestroy defaults true); the fireball's sphere radius is set once.
 	const double FireballR_cm = UExplosionMathLibrary::FireballRadius(EffectiveCharge_kgTNT) * 100.0;
 	if (!ActiveProfile->FireballSystem.IsNull())
@@ -119,14 +119,14 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					this, FireFX, DetonationLocation))
 			{
 				Fireball->SetVariableFloat(TEXT("Radius_cm"), static_cast<float>(FireballR_cm));
-				Fireball->SetVariableFloat(TEXT("DebugMode"), bDebugVisualization ? 1.0f : 0.0f);   // Step 5d
+				Fireball->SetVariableFloat(TEXT("DebugMode"), bDebugVisualization ? 1.0f : 0.0f);   //
 			}
 		}
 	}
 
-	// Phase 2 Step 5c -- ground dust is now a HELD component (not fire-and-forget) so its ring can
+	// ground dust is now a HELD component (not fire-and-forget) so its ring can
 	// track the live shock front. Niagara cannot read the MPC in 5.7 (the MPC data interface is
-	// write-only), so we push User params each tick, exactly like the Step 3 shockwave shell above.
+	// write-only), so we push User params each tick, exactly like the shockwave shell above.
 	if (ActiveGroundDust)
 	{
 		ActiveGroundDust->DestroyComponent();
@@ -142,7 +142,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		}
 	}
 
-	// Phase 2 Step 5d -- capture the ground plane under the epicenter once, so the debug shock-front
+	// capture the ground plane under the epicenter once, so the debug shock-front
 	// circle (drawn in TickComponent) sits on the ground even for an above-ground burst. Falls back
 	// to the detonation Z when there's no world (unit tests) or nothing is below.
 	CachedGroundZ_cm = DetonationLocation.Z;
@@ -157,7 +157,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		}
 	}
 
-	// Phase 2 Step 8 -- explosion damage to gameplay actors: an intense THERMAL core inside the Brode
+	// explosion damage to gameplay actors: an intense THERMAL core inside the Brode
 	// fireball plus OVERPRESSURE blast injury scaled by the real Kinney-Graham Pso(Z) out to a Pso
 	// injury-threshold radius. Both fire once here (wave transit to nearby actors is sub-0.1 s).
 	if (ActiveProfile->bApplyExplosionDamage)
@@ -228,7 +228,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					{
 						continue;
 					}
-					// Phase 3 Step 7b -- actors inside the active voxel grid get GEOMETRY-AWARE damage
+					// actors inside the active voxel grid get GEOMETRY-AWARE damage
 					// from the acoustic field (applied at blast end); skip them here so the free-field
 					// analytical overpressure damage only covers actors OUTSIDE the grid.
 					if ((AcousticSibling.IsValid() && AcousticSibling->IsActiveAndContains(A->GetActorLocation())) ||
@@ -236,7 +236,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					{
 						continue;
 					}
-					// Phase 5 Step 1 -- directional charge shapes: reuse ONE Delta for the distance and the
+					// directional charge shapes: reuse ONE Delta for the distance and the
 					// receiver direction, then weight the overpressure damage by the SAME shape factor that
 					// already steers the throw, so a cylinder's broadside takes more blast injury than its
 					// ends (energy-conserving P2 multipole; clamped to a valid [0,1] fraction).
@@ -279,11 +279,11 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		return;
 	}
 
-	const double TickStart_s = FPlatformTime::Seconds();   // Phase 4 Step 4 -- perf sample timing
+	const double TickStart_s = FPlatformTime::Seconds();   // perf sample timing
 
 	SimTime_s += DeltaTime;
 
-	// Phase 2 Step 3 -- advance the shock front. Rankine-Hugoniot: the front travels at
+	// advance the shock front. Rankine-Hugoniot: the front travels at
 	// Us(Pso(Z(R))), and Pso decays with distance, so the front decelerates as it expands.
 	// Drive the held shell's User params from the integrated radius + overpressure ratio.
 	{
@@ -292,18 +292,18 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		ShockFrontRadius_m += UExplosionMathLibrary::ShockVelocity(Pso_front) * DeltaTime;
 		const double Intensity = FMath::Clamp(Pso_front / UE::RealisticExplosions::Atmosphere::P0_Pa, 0.0, 1.0);
 
-		// Step 5d -- debug flag broadcast to every held Niagara system (1 = loud debug appearance).
+		// debug flag broadcast to every held Niagara system (1 = loud debug appearance).
 		const float DebugVal = bDebugVisualization ? 1.0f : 0.0f;
 
-		// Step 3 -- drive the shockwave shell.
+		// drive the shockwave shell.
 		if (ActiveShockwave)
 		{
 			ActiveShockwave->SetVariableFloat(TEXT("Radius_cm"),  static_cast<float>(ShockFrontRadius_m * 100.0));
 			ActiveShockwave->SetVariableFloat(TEXT("Intensity"), static_cast<float>(Intensity));
-			ActiveShockwave->SetVariableFloat(TEXT("DebugMode"), DebugVal);   // Step 5d
+			ActiveShockwave->SetVariableFloat(TEXT("DebugMode"), DebugVal);   //
 		}
 
-		// Step 5c -- drive the held ground-dust system. Same per-tick User-param push as the shell
+		// drive the held ground-dust system. Same per-tick User-param push as the shell
 		// (Niagara cannot read the MPC in 5.7). The ring spawns at ShockRadius_cm, scaled by
 		// Intensity; the buoyancy-proxy column decays with SimTime_norm.
 		if (ActiveGroundDust)
@@ -312,10 +312,10 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 			ActiveGroundDust->SetVariableFloat(TEXT("Intensity"),      static_cast<float>(Intensity));
 			ActiveGroundDust->SetVariableVec3 (TEXT("Origin_World"),   DetonationLocation);
 			ActiveGroundDust->SetVariableFloat(TEXT("SimTime_norm"),   static_cast<float>(GetNormalizedBlastTime()));
-			ActiveGroundDust->SetVariableFloat(TEXT("DebugMode"),      DebugVal);   // Step 5d
+			ActiveGroundDust->SetVariableFloat(TEXT("DebugMode"),      DebugVal);   //
 		}
 
-		// Step 5 -- publish blast globals so materials (shell refraction now, scorch in Step 8) can
+		// publish blast globals so materials (shell refraction now, scorch in ) can
 		// read the live shock front. Refraction strength ~ overpressure -> physically motivated.
 		if (ActiveProfile->BlastMPC)
 		{
@@ -331,7 +331,7 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 			}
 		}
 
-		// Step 5d -- ground-intersection circle of the shock front (flat on the XY plane at the
+		// ground-intersection circle of the shock front (flat on the XY plane at the
 		// cached ground Z), color green->red with overpressure intensity. Pure C++ (no Niagara).
 		if (bDebugVisualization && MasterDebugEnabled())
 		{
@@ -349,14 +349,11 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		}
 	}
 
-	// Path A (per-tick Chaos Field_LinearForce) RETIRED: the physics solver integrates a force field as
-	// force*dt, which under-samples the sharp ms-scale Friedlander spike at coarse frame rates ->
-	// frame-rate-dependent throw. Throw is now IMPULSE-based everywhere and frame-rate-independent:
-	// Path A2 (GC radial impulse) + Path B (arrival impulses) + the acoustic momentum-flux impulse.
-	// The analytical formulas (Pso/Friedlander/Karlos/i+) are unchanged -- they live in the math
-	// library and feed these impulse paths + the acoustic source.
-	DispatchStrainField();              // Path A2: scalar strain; breaks GC clusters as wave passes (Step 7)
-	DispatchDirectImpulseToOverlaps();  // Path B:  arrival-impulse throw for plain rigid bodies (Step 5)
+	// The throw is IMPULSE-based everywhere and frame-rate-independent: Path A2 (GC radial impulse) +
+	// Path B (arrival impulses) + the acoustic momentum-flux impulse. The analytical formulas
+	// (Pso/Friedlander/Karlos/i+) live in the math library and feed these impulse paths + the acoustic source.
+	DispatchStrainField();              // Path A2: scalar strain; breaks GC clusters as wave passes
+	DispatchDirectImpulseToOverlaps();  // Path B: arrival-impulse throw for plain rigid bodies
 
 	if (bDrawDebugBlastRadius && MasterDebugEnabled())
 	{
@@ -373,25 +370,25 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	{
 		bActive = false;
 		SetComponentTickEnabled(false);
-		// Phase 2 Step 3 -- stop the shell emitting; it fades out per its own age curve.
+		// stop the shell emitting; it fades out per its own age curve.
 		if (ActiveShockwave)
 		{
 			ActiveShockwave->Deactivate();
 		}
-		// Phase 2 Step 5c -- likewise stop the ground-dust ring spawning; live particles age out.
+		// likewise stop the ground-dust ring spawning; live particles age out.
 		if (ActiveGroundDust)
 		{
 			ActiveGroundDust->Deactivate();
 		}
 
-		// Phase 4 Step 4 -- blast window ended: drop this explosion from the Lab registry.
+		// blast window ended: drop this explosion from the Lab registry.
 		if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
 		{
 			Lab->UnregisterExplosion(Cast<AExplosionEpicenter>(GetOwner()));
 		}
 	}
 
-	// Phase 4 Step 4 -- push this frame's perf sample to the Lab subsystem (read by the Step-6 monitor).
+	// push this frame's perf sample to the Lab subsystem (read by the Step-6 monitor).
 	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
 	{
 		FExplosionPerfSample Sample;
@@ -405,15 +402,15 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 
 double UExplosionSolverComponent::GetCurrentShockRadius_m() const
 {
-	// Phase 2 Step 3 -- the real integrated Rankine-Hugoniot front (advanced in TickComponent).
+	// the real integrated Rankine-Hugoniot front (advanced in TickComponent).
 	// Debug sphere and the NS_Shockwave shell now share this exact radius.
 	return bActive ? ShockFrontRadius_m : 0.0;
 }
 
 double UExplosionSolverComponent::GetNormalizedBlastTime() const
 {
-	// Phase 2 Step 5c -- blast progress in [0,1]. Drives the NS_GroundDust buoyancy-proxy column
-	// (User.SimTime_norm); reused by the Step 5d debug HUD and the Step 7 temporal waveform.
+	// blast progress in [0,1]. Drives the NS_GroundDust buoyancy-proxy column
+	// (User.SimTime_norm); reused by the debug HUD and the temporal waveform.
 	return MaxBlastDuration_s > 0.0
 		? FMath::Clamp(SimTime_s / MaxBlastDuration_s, 0.0, 1.0)
 		: 0.0;
@@ -422,10 +419,10 @@ double UExplosionSolverComponent::GetNormalizedBlastTime() const
 double UExplosionSolverComponent::ComputePathBImpulseMagnitude(
 	double Distance_m, double ChargeMass_kgTNT, double VelocityGain, double TimeFalloff)
 {
-	// Phase 2 Step 6 -- the local peak overpressure sets the push magnitude, so near bodies get
+	// the local peak overpressure sets the push magnitude, so near bodies get
 	// driven far harder than far ones. Kinney-Graham Pso(Z), Z = Hopkinson-Cranz scaled distance.
 	// Retained as a tested building block; the LIVE Path B now uses ComputePathBWaveformPressure
-	// (Step 7), which adds the positive-then-suction temporal Friedlander signature.
+	//, which adds the positive-then-suction temporal Friedlander signature.
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
 	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 	return Pso * VelocityGain * TimeFalloff;
@@ -435,7 +432,7 @@ double UExplosionSolverComponent::ComputePathBWaveformPressure(
 	double Distance_m, double TimeSinceDetonation_s, double ChargeMass_kgTNT,
 	EBlastGeometry Geometry, EBlastNegativePhaseModel Model)
 {
-	// Phase 2 Step 7 -- the full per-body blast pressure signature, sampled at this body's own
+	// the full per-body blast pressure signature, sampled at this body's own
 	// arrival time. INCIDENT wave: the Karlos R1 reflected polynomial is unstable for Z < 2, but the
 	// incident branch is well-conditioned (memory project-karlos-r1-reflected-instability).
 	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
@@ -480,14 +477,14 @@ double UExplosionSolverComponent::ComputePathBWaveformPressure(
 double UExplosionSolverComponent::ComputeRadialImpulseStrength(
 	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain)
 {
-	// Phase 2 Step 7b -- launch impulse for crumbled GC chunks = the analytical positive specific
+	// launch impulse for crumbled GC chunks = the analytical positive specific
 	// impulse i+(Z) (integral of the Friedlander positive lobe) times VelocityGain, which lumps the
-	// exposed-area / coupling factor (calibrated in Step 11). Incident wave (well-conditioned).
+	// exposed-area / coupling factor (calibrated in ). Incident wave (well-conditioned).
 	//
 	// POSITIVE impulse ONLY (deliberate): the negative-phase suction on an already-separating fragment
 	// is second-order, and our only empirical i- (Rigby) is reflected-hemispherical basis -- subtracting
 	// it from the incident i+ overcounts (~3x at Z=1) and would zero the launch. A proper incident-basis
-	// net (e.g. integrating the Teich negative tail) is a Phase 3+ refinement. See plan Step 7b.
+	// net (e.g. integrating the Teich negative tail) is a future refinement.
 	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
 	{
 		return 0.0;
@@ -497,7 +494,7 @@ double UExplosionSolverComponent::ComputeRadialImpulseStrength(
 	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
 	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
 	const double iPlus = UExplosionMathLibrary::PositiveImpulse(Pso, Tplus, b);
-	// Impulse-momentum model (Step 11): the launched chunk reaches v = J/m, with blast impulse
+	// Impulse-momentum model: the launched chunk reaches v = J/m, with blast impulse
 	// J = i+(Z) * effective loaded area; VelocityGain plays the role of that area (x a fixed unit
 	// constant). Sources: impulse-momentum theorem; Tyas/Rigby et al. (2019) Experimental Mechanics
 	// (object velocity proportional to imparted specific impulse; i = v*rho*t -> v = i*A/m);
@@ -509,7 +506,7 @@ FVector UExplosionSolverComponent::ComputeDirectionalChunkLaunchVelocity(
 	const FVector& ChunkWorldPos, const FVector& DetonationLocation, double ChargeMass_kgTNT,
 	EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg, const FChargeGeometry& ChargeShape)
 {
-	// Phase 5 Step 3 -- per-chunk directional launch (cm/s). Same impulse-momentum magnitude as the old
+	// per-chunk directional launch (cm/s). Same impulse-momentum magnitude as the old
 	// whole-GC AddRadialImpulse (i+(Z)*VelocityGain / mass) but along THIS chunk's own radial direction
 	// and scaled by the energy-conserving charge-shape factor (broadside > end-on for a rod; sphere -> 1).
 	const FVector Delta = ChunkWorldPos - DetonationLocation;
@@ -527,7 +524,7 @@ FVector UExplosionSolverComponent::ComputeDirectionalChunkLaunchVelocity(
 double UExplosionSolverComponent::ComputeRadialSuctionImpulseStrength(
 	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain)
 {
-	// Phase 2D fix -- the INWARD ("implosion") impulse for Path B, applied once the positive phase
+	// fix -- the INWARD ("implosion") impulse for Path B, applied once the positive phase
 	// ends. We DELIBERATELY do NOT use the raw Rigby NegativeImpulse: it is reflected-hemispherical
 	// basis and at Z=1 gives i- ~ 8x the incident i+, which would suck the body in hard (the very bug
 	// we are fixing). Instead we take a fixed fraction of the (incident-basis) outward impulse -- the
@@ -542,7 +539,7 @@ double UExplosionSolverComponent::ComputeRadialSuctionImpulseStrength(
 double UExplosionSolverComponent::ComputeChunkLaunchSpeed(
 	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg)
 {
-	// Phase 2 Step 11 -- impulse-momentum launch speed v = J / m. Matches the dv the engine applies
+	// impulse-momentum launch speed v = J / m. Matches the dv the engine applies
 	// via AddRadialImpulse(bVelChange=false), which is mass-scaled. See ComputeRadialImpulseStrength
 	// for the model + sources.
 	if (ChunkMass_kg <= 0.0)
@@ -641,7 +638,7 @@ double UExplosionSolverComponent::ComputeOverpressureInjuryRadius_m(double Charg
 
 bool UExplosionSolverComponent::IsCrumbleTriggered(double Distance_m, double ChargeMass_kgTNT, double FailureThreshold_Pa)
 {
-	// Phase 2 Step 9 -- a structure collapses only if the blast is strong enough at its range.
+	// a structure collapses only if the blast is strong enough at its range.
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
 	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 	return Pso >= FailureThreshold_Pa;
@@ -654,7 +651,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		return;
 	}
 
-	// Step 5's visible-motion fallback, now (Steps 6 + 7) a physically-motivated SPATIO-TEMPORAL
+	// 's visible-motion fallback, now (Steps 6 + 7) a physically-motivated SPATIO-TEMPORAL
 	// blast load: each overlapping body is pushed by the LOCAL Friedlander pressure at its distance
 	// and the current sim time -- spatial Pso(Z(R)) falloff AND the positive-then-suction time
 	// signature. Works on any UPrimitiveComponent with Simulate Physics ticked. The per-body pressure
@@ -684,7 +681,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		ObjQuery, FCollisionShape::MakeSphere(SearchRadius_cm), Params);
 
 	int32 PushedCount = 0;
-	double MaxMagnitude = 0.0;   // Step 6 -- strongest (nearest) push this tick, for the diagnostic
+	double MaxMagnitude = 0.0;   // strongest (nearest) push this tick, for the diagnostic
 	for (const FOverlapResult& Overlap : Overlaps)
 	{
 		UPrimitiveComponent* Prim = Overlap.GetComponent();
@@ -693,7 +690,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			continue;
 		}
 
-		// Step 7b -- Geometry Collections are launched by a radial blast IMPULSE at crumble time
+		// Geometry Collections are launched by a radial blast IMPULSE at crumble time
 		// (DispatchStrainField): radial-per-chunk and frame-rate-robust. Skip them here so Path B's
 		// per-tick uniform AddForce doesn't also drive the GC bluntly (non-radially) / doubly.
 		if (Prim->IsA<UGeometryCollectionComponent>())
@@ -701,7 +698,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			continue;
 		}
 
-		// Phase 3 Step 7 -- bodies INSIDE the active voxel grid are driven by the geometry-aware
+		// bodies INSIDE the active voxel grid are driven by the geometry-aware
 		// acoustic field (shielding / diffraction); Path B is the free-field analytical fallback for
 		// bodies OUTSIDE the grid only. Skip in-grid bodies so they aren't double-pushed (and so the
 		// free-field straight-line push doesn't override the shielded result).
@@ -718,7 +715,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			continue;  // skip degenerate (co-located) cases
 		}
 
-		// Phase 2D fix -- launch each body with TWO one-shot IMPULSES instead of a per-tick force
+		// fix -- launch each body with TWO one-shot IMPULSES instead of a per-tick force
 		// (which is frame-rate-dependent for the sharp Friedlander transient -> the long suction lobe
 		// over-integrates and the body gets sucked in). (1) OUTWARD i+(Z) at wave arrival, then
 		// (2) INWARD i-(Z) ("implosion") once the positive phase ends. Both are analytical impulses
@@ -736,7 +733,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, EffectiveCharge_kgTNT);
 		const FVector Dir  = Delta / Dist_cm;
 
-		// Phase 4 -- directional charge shapes: scale the throw by the shape factor along THIS receiver
+		// directional charge shapes: scale the throw by the shape factor along THIS receiver
 		// direction (cylinder: side-on > axial; plate: broadside > edge; 1.0 for a sphere). Energy-
 		// conserving (the factor's spherical average is 1), so a non-spherical charge redistributes the
 		// throw, it does not amplify the total.
@@ -745,11 +742,9 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		if (Stage == 0 && SimTime_s >= Ta)   // (1) outward push when the front reaches this body
 		{
 			// UFC 3-340-02 total object loading = diffraction impulse (i+, LINEAR in Pso) + drag impulse
-			// (dynamic pressure i_drag = integral p^2/(rho*c^2) dt, QUADRATIC). BOTH terms use THIS path's
-			// analytical gain VelocityGain. (The in-grid voxel path uses its own AcousticForceGain -- the
-			// analytical and voxel fields are on different amplitude scales [~1000x], so each path keeps ONE
-			// consistent gain, tuned to agree at a reference charge.) Adding the drag term makes the
-			// out-of-grid throw scale with charge the SAME way the in-grid throw does (linear + quadratic).
+			// (dynamic pressure i_drag = integral p^2/(rho*c^2) dt, QUADRATIC), both scaled by VelocityGain.
+			// In-grid bodies reuse this same analytical magnitude (scaled by a voxel shielding factor), so the
+			// throw scales with charge identically in and out of the grid.
 			const double bDecay = UExplosionMathLibrary::DecayCoefficient(Z, BurstGeometry, EWaveTarget::Incident);
 			const double iDrag  = UExplosionMathLibrary::DynamicPressureImpulse(Pso, Tplus, bDecay);
 			const double Sp = (ComputeRadialImpulseStrength(
@@ -768,7 +763,7 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			Stage = 2;
 		}
 
-		// Step 5d -- one-frame line from epicenter to each pushed chunk; red (near, pushed hard) ->
+		// one-frame line from epicenter to each pushed chunk; red (near, pushed hard) ->
 		// green (far). LifeTime -1 = single frame, so these do NOT accumulate -- unlike the per-break
 		// DrawDebugString (text), which was removed for crashing the editor at ~80 breaks/GC
 		// (see memory project-drawdebugstring-per-break-crash).
@@ -805,9 +800,9 @@ void UExplosionSolverComponent::DispatchStrainField()
 	// Why not a strain field: UE 5.7 Linux Chaos's Field_ExternalClusterStrain dispatch was
 	// verified empirically to silently no-op even when the field evaluates correctly against
 	// the GC's particle handles (81 samples / 183K strain reached the consumer code per the
-	// Step 8c diagnostic, but no cluster ever broke). CrumbleActiveClusters is the engine's
+	// diagnostic, but no cluster ever broke). CrumbleActiveClusters is the engine's
 	// own direct break API and works reliably; we trade per-chunk wave timing for whole-GC
-	// arrival-time timing as a Phase 1 simplification. Per-chunk wave-pass timing is a Phase 2
+	// arrival-time timing as a simplification. Per-chunk wave-pass timing is a
 	// refinement (would subscribe each chunk's cluster handle individually).
 	//
 	// Pso(R, t) math is still authoritative: it drives the force magnitude in Path B's
@@ -816,7 +811,7 @@ void UExplosionSolverComponent::DispatchStrainField()
 	const double W   = EffectiveCharge_kgTNT;
 	const double W13 = FMath::Pow(FMath::Max(W, 1.0e-9), 1.0 / 3.0);
 
-	// Step 3 (DEFERRED PER-CHUNK launch) -- the chunks freed last tick (collected from the break events)
+	// (DEFERRED PER-CHUNK launch) -- the chunks freed last tick (collected from the break events)
 	// are now free particles, so a per-chunk DIRECTIONAL velocity reaches them (a same-tick set misses --
 	// Chaos releases the cluster after the field in the shared physics step). Each chunk flies along its
 	// own radial direction, scaled by the charge-shape factor (broadside > end-on for a rod; sphere -> 1).
@@ -854,7 +849,7 @@ void UExplosionSolverComponent::DispatchStrainField()
 	PendingChunkLaunches.Reset();
 
 	int32 NewlyCrumbled = 0;
-	double LastCrumbleR_m = 0.0;   // Step 11 -- distance of the most recent crumble, for the launch-speed readout
+	double LastCrumbleR_m = 0.0;   // distance of the most recent crumble, for the launch-speed readout
 	for (const TObjectPtr<UGeometryCollectionComponent>& GC : SubscribedGCs)
 	{
 		if (!GC || CrumbledGCs.Contains(GC))
@@ -873,14 +868,14 @@ void UExplosionSolverComponent::DispatchStrainField()
 		const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 		const double Ta  = UExplosionMathLibrary::ArrivalTime(R_m, Pso);
 
-		// Step 9 -- crumble only once the wave has ARRIVED (SimTime >= Ta) AND the local overpressure
+		// crumble only once the wave has ARRIVED (SimTime >= Ta) AND the local overpressure
 		// is strong enough to fail the structure. So a weak charge leaves far GCs standing; a big one
 		// levels them. (Re-checked cheaply each tick; a sub-threshold GC simply never crumbles.)
 		if (SimTime_s >= Ta && IsCrumbleTriggered(R_m, EffectiveCharge_kgTNT, CrumbleOverpressureThreshold_kPa * 1000.0))
 		{
 			GC->CrumbleActiveClusters();
 
-			// Step 3 -- the freed chunks are collected per-chunk from the break events (HandleGCBreakEvent)
+			// the freed chunks are collected per-chunk from the break events (HandleGCBreakEvent)
 			// and launched directionally on the NEXT tick (the deferred per-chunk block at the top of this
 			// function). Nothing to queue here beyond the crumble itself.
 
@@ -892,7 +887,7 @@ void UExplosionSolverComponent::DispatchStrainField()
 
 	if (GEngine && bDrawDebugBlastRadius && NewlyCrumbled > 0 && MasterDebugEnabled())
 	{
-		// Step 11 -- show the impulse-momentum launch speed for a reference chunk mass so VelocityGain
+		// show the impulse-momentum launch speed for a reference chunk mass so VelocityGain
 		// can be tuned to realistic near-field debris speeds (~tens of m/s).
 		constexpr double RefChunkMass_kg = 10.0;
 		const double LaunchV = ComputeChunkLaunchSpeed(LastCrumbleR_m, W, BurstGeometry,
@@ -1002,9 +997,9 @@ void UExplosionSolverComponent::PushLooseDebris()
 
 void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& BreakEvent)
 {
-	++BreakEventsThisFrame;   // Phase 4 Step 4 -- counted into the per-frame perf sample
+	++BreakEventsThisFrame;   // counted into the per-frame perf sample
 
-	// Phase 5 Step 3 -- collect this freed chunk for its PER-CHUNK directional launch on the next tick
+	// collect this freed chunk for its PER-CHUNK directional launch on the next tick
 	// (only while the blast is active, so settling debris isn't re-kicked). The break payload gives the
 	// bone index + world location; BreakEvent.Velocity is (0,0,0) and BreakEvent.Mass is the CLUSTER mass
 	// for crumble breaks, so the launch derives direction geometrically and queries the real chunk mass.
@@ -1019,7 +1014,7 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 		}
 	}
 
-	// Phase 2 Step 2 -- spawn a one-shot Niagara debris burst at the break point, driven by the
+	// spawn a one-shot Niagara debris burst at the break point, driven by the
 	// break payload. BreakEvent.Velocity is cm/s (UE world units); BreakEvent.Mass is kg.
 	// Graceful no-op if no profile or no debris system is assigned.
 	if (ActiveProfile && !ActiveProfile->DebrisSystem.IsNull())
@@ -1031,7 +1026,7 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 			{
 				Burst->SetVariableVec3(TEXT("DebrisVelocity"), BreakEvent.Velocity);
 				Burst->SetVariableFloat(TEXT("ChunkMass"), static_cast<float>(BreakEvent.Mass));
-				Burst->SetVariableFloat(TEXT("DebugMode"), bDebugVisualization ? 1.0f : 0.0f);   // Step 5d
+				Burst->SetVariableFloat(TEXT("DebugMode"), bDebugVisualization ? 1.0f : 0.0f);   //
 			}
 		}
 	}
@@ -1042,7 +1037,7 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 			FString::Printf(TEXT("RX BREAK: bone %d  mass=%.1f kg  |v|=%.1f cm/s"),
 				BreakEvent.Index, BreakEvent.Mass, BreakEvent.Velocity.Size()));
 	}
-	// Step 5d note: a per-break DrawDebugString was removed -- one persistent text component per
+	// note: a per-break DrawDebugString was removed -- one persistent text component per
 	// chunk (~80 per GC, x several seconds, x re-detonations) overwhelms the debug-text renderer and
 	// crashes the editor. Per-chunk physics is instead inspected via the aggregate shock-front circle
 	// (TickComponent) plus the existing on-screen Path-A/B summary counts.

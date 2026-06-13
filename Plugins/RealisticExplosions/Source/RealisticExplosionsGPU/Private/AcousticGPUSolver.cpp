@@ -1,8 +1,8 @@
-// Phase 5 Step 7b/7c/7d -- GPU acoustic FDTD leapfrog dispatch (compute-shader RHI path).
+// GPU acoustic FDTD leapfrog dispatch (compute-shader RHI path).
 // Six compute kernels (velocity, pressure(+nonlinear), soft-source ellipsoid, Mur ABC, impulse-accum,
 // peak+probe) mirror the CPU FAcousticFDTDSolver/AdvanceBlast exactly. AddFDTDStep() is the ONE per-step
 // pass sequence, shared by the blocking DispatchBlastFull (parity harnesses) and the streaming
-// FAcousticGPUJob (7d-2: persistent cross-frame buffers, advanced K steps/frame, non-blocking readback).
+// FAcousticGPUJob (persistent cross-frame buffers, advanced K steps/frame, non-blocking readback).
 
 #include "AcousticGPUSolver.h"
 
@@ -426,7 +426,7 @@ namespace UE::RealisticExplosions::GPU
 		return DispatchBlastBlocking(BP, Solid, InitialPressure, TConstArrayView<FAcousticGPUSourceSpec>(), TConstArrayView<float>(), OutPressure);
 	}
 
-	// ===== 7d-2: streaming job (persistent cross-frame buffers, advanced K steps/frame) =====
+	// ===== Streaming job (persistent cross-frame buffers, advanced K steps/frame) =====
 
 	class FAcousticGPUJob
 	{
