@@ -44,6 +44,33 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "0.01", ClampMax = "1.0"))
 	double AcousticLODMinFraction = 0.25;
 
+	/** Phase 5 Step 7d-3 -- run the acoustic FDTD on the GPU (compute shader) instead of the CPU worker
+	 *  thread. Opt-in; the CPU solver stays the default + the headless parity oracle. The GPU path streams
+	 *  the blast across frames (no game-thread hitch) and drives the SAME throw/damage/probe consumers; its
+	 *  debug pressure-slice shows a STATIC peak reach-map (resolved once at blast end), not an animated wave. */
+	UPROPERTY(EditAnywhere, config, Category = "Performance")
+	bool bUseGPUAcousticSolver = false;
+
+	/** Phase 5 Step 7e -- GPU base voxel-cell budget (Nx*Ny*Nz) when bUseGPUAcousticSolver is on. Replaces the
+	 *  per-component MaxVoxelCells so the GPU runs a MUCH finer grid (more scene geometry in-grid) than the CPU
+	 *  could step in real time; LOD still scales it down for far blasts. CPU path keeps using MaxVoxelCells. */
+	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1000",
+		EditCondition = "bUseGPUAcousticSolver"))
+	int32 GPUVoxelCellBudget = 2000000;
+
+	/** Phase 5 Step 7e -- hard ceiling on a single GPU acoustic grid's voxel count (clamps GPUVoxelCellBudget;
+	 *  the GPU equivalent of MaxVoxelCellsCeiling, set higher because the GPU can step far more cells). */
+	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1000",
+		EditCondition = "bUseGPUAcousticSolver"))
+	int32 GPUMaxVoxelCellsCeiling = 33554432;
+
+	/** Phase 5 Step 7e -- FDTD steps the GPU runner enqueues per game tick. Bigger = the blast resolves in
+	 *  fewer frames (snappier) but each frame's render graph is heavier; tune to the grid size + GPU. Render-
+	 *  thread work only, so it never hitches the game thread. */
+	UPROPERTY(EditAnywhere, config, Category = "Performance", meta = (ClampMin = "1",
+		EditCondition = "bUseGPUAcousticSolver"))
+	int32 GPUChunkSteps = 2048;
+
 	/** Phase 5 Step 5b -- multi-blast clustering: two detonations within this RADIUS of each other AND the
 	 *  WINDOW below share ONE acoustic grid, so their pressure fields combine (instead of separate grids). */
 	UPROPERTY(EditAnywhere, config, Category = "Multi-blast", meta = (ClampMin = "0.0", Units = "m"))

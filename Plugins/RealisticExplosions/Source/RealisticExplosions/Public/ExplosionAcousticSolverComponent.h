@@ -111,6 +111,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Acoustic Solver")
 	void StartSolverWorker(const FVector& Center);
 
+	/** Phase 5 -- the owning epicenter sets the detected burst geometry (free-air vs surface) BEFORE
+	 *  StartSolverWorker so the in-grid analytical throw magnitude matches Path B. Defaults to FreeAir. */
+	void SetBurstGeometry(EBlastGeometry InGeometry) { CachedBurstGeometry = InGeometry; }
+
 	/** Number of solid cells from the last voxelization (diagnostics). */
 	UFUNCTION(BlueprintPure, Category = "Acoustic Solver")
 	int32 GetSolidCellCount() const;
@@ -138,9 +142,11 @@ private:
 	FAcousticFDTDSolver Solver;
 	bool bVoxelized = false;
 
-	// Step 6 -- async worker (defined in the .cpp; raw pointer, deleted manually in StopSolverWorker),
-	// its thread, the sim-time clock, and a game-thread copy of the latest published pressure field.
-	class FAcousticFDTDWorker* Worker = nullptr;
+	// Step 6 / Phase 5 Step 7d-3 -- the field RUNNER behind a small interface (defined in the .cpp): the CPU
+	// FDTD worker thread, OR the GPU compute job, chosen by bUseGPUAcousticSolver. The component drives
+	// either through the same calls. Raw pointer, deleted in StopSolverWorker; WorkerThread is set for the
+	// CPU worker only (the GPU runner has no thread). A game-thread copy of the latest field is below.
+	class IAcousticFieldRunner* Runner = nullptr;
 	FRunnableThread* WorkerThread = nullptr;
 	double BlastElapsed_s = 0.0;
 	double EffectiveCharge_kgTNT = 1.0;   // Step 7 -- read from the epicenter Profile at StartSolverWorker
@@ -155,6 +161,10 @@ private:
 	double CachedBaseBlastDamage = 100.0;
 	TSubclassOf<UDamageType> CachedBlastDamageType;
 	FChargeGeometry CachedChargeShape;   // Phase 5 Step 2 -- charge shape cached from Profile (directional source)
+	double CachedVelocityGain = 1.0e-4;  // Phase 5 -- Profile VelocityGain: the analytical throw coupling, now
+		// the in-grid throw MAGNITUDE gain too (the voxel field only modulates direction + shielding).
+	EBlastGeometry CachedBurstGeometry = EBlastGeometry::FreeAir;  // Phase 5 -- set by the owning epicenter so
+		// the in-grid analytical magnitude matches Path B for surface bursts; FreeAir for standalone use.
 
 	// Phase 5 Step 5b -- the sources sharing THIS lead's grid: 1 for a single blast, >1 once neighbours
 	// join. RebuildSharedGrid spans them all + (re)starts the worker with the 5a multi-source list.

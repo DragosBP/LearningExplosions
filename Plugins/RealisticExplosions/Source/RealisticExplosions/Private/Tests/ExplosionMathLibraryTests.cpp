@@ -533,6 +533,34 @@ bool FRX_PositiveImpulse_AnalyticVsNumerical::RunTest(const FString&)
 	return true;
 }
 
+// Phase 5 -- the drag (dynamic-pressure) impulse is QUADRATIC in peak overpressure, unlike the LINEAR
+// diffraction impulse PositiveImpulse. This contrast is the whole point of the UFC total-loading model:
+// it makes the in-grid (voxel, p*v ~ p^2) and out-of-grid (analytical) throws scale identically.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_DynamicPressureImpulse_Quadratic,
+	"RealisticExplosions.Math.Wave.DynamicPressureImpulse_Quadratic", RX_TEST_FLAGS)
+bool FRX_DynamicPressureImpulse_Quadratic::RunTest(const FString&)
+{
+	const double Tplus = 2.0e-3;   // 2 ms
+	const double b     = 1.5;
+	const double Pso   = 3.0e5;    // 300 kPa
+
+	const double Drag1 = UExplosionMathLibrary::DynamicPressureImpulse(Pso,       Tplus, b);
+	const double Drag2 = UExplosionMathLibrary::DynamicPressureImpulse(2.0 * Pso, Tplus, b);
+	const double Diff1 = UExplosionMathLibrary::PositiveImpulse(Pso,       Tplus, b);
+	const double Diff2 = UExplosionMathLibrary::PositiveImpulse(2.0 * Pso, Tplus, b);
+
+	TestTrue(TEXT("drag impulse positive"), Drag1 > 0.0);
+	// Doubling Pso -> 4x drag (quadratic) but only 2x diffraction (linear).
+	TestNearlyEqual(*FString::Printf(TEXT("drag QUADRATIC in Pso (ratio %.4f ~ 4)"), Drag2 / Drag1),
+		Drag2 / Drag1, 4.0, 1e-3);
+	TestNearlyEqual(*FString::Printf(TEXT("diffraction LINEAR in Pso (ratio %.4f ~ 2)"), Diff2 / Diff1),
+		Diff2 / Diff1, 2.0, 1e-6);
+	// Degenerate guards.
+	TestEqual(TEXT("b<=0 -> 0"),     UExplosionMathLibrary::DynamicPressureImpulse(Pso, Tplus, 0.0), 0.0);
+	TestEqual(TEXT("Tplus<=0 -> 0"), UExplosionMathLibrary::DynamicPressureImpulse(Pso, 0.0,  b),   0.0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_DecayCoefficientFromImpulse_RoundTrip,
 	"RealisticExplosions.Math.Wave.DecayCoefficientFromImpulse_RoundTrip", RX_TEST_FLAGS)
 bool FRX_DecayCoefficientFromImpulse_RoundTrip::RunTest(const FString&)

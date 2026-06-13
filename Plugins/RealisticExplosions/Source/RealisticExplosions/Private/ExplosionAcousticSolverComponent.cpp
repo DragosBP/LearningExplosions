@@ -7,6 +7,8 @@
 #include "ExplosionSolverComponent.h"     // ComputeOverpressureDamageFractionFromPressure (static)
 #include "ExplosionLabDeveloperSettings.h" // Phase 4 Step 3: voxel-cell ceiling + debug master gate
 #include "ExplosionLabSubsystem.h"         // Phase 4 Step 6: report voxel-step time to the perf monitor
+#include "ExplosionMathLibrary.h"          // Phase 5 Step 7d-3: FriedlanderPressure for the GPU source amplitudes
+#include "AcousticGPUSolver.h"             // Phase 5 Step 7d-3: the GPU streaming-blast job (FAcousticGPURunner)
 #include "ExplosionDamageTypes.h"         // UExplosionBlastDamageType (default)
 #include "Kismet/GameplayStatics.h"       // ApplyDamage
 #include "Engine/World.h"
@@ -24,12 +26,45 @@
 #include <atomic>
 
 // ---------------------------------------------------------------------------
+// Phase 5 Step 7d-3 -- the field-runner interface the component drives. The CPU FDTD worker thread and the
+// GPU compute job both implement it, so TickComponent / ApplyFieldImpulses / ApplyFieldDamage / ReportProbe
+// / IsActiveAndContains / StopSolverWorker call ONE surface regardless of backend. Virtual dtor so the
+// component can `delete` either implementation through this pointer.
+// ---------------------------------------------------------------------------
+class IAcousticFieldRunner
+{
+public:
+	virtual ~IAcousticFieldRunner() = default;
+
+	/** Per-tick pump (CPU: set the worker's wall-clock target; GPU: advance + poll the streaming job). */
+	virtual void SetElapsedTarget(double ElapsedSeconds) = 0;
+
+	/** Latest pressure field for damage sampling + the debug slice (CPU: live snapshot; GPU: peak field). */
+	virtual bool FetchSnapshot(TArray<float>& Out) = 0;
+
+	/** Completed per-cell momentum-flux impulse field (the throw), valid once IsFinished(). */
+	virtual bool FetchImpulseField(TArray<FVector3f>& Out) = 0;
+
+	/** Fine-resolution (per-step) probe pressure history, valid once IsFinished(). */
+	virtual bool FetchProbeHistory(TArray<float>& Out) = 0;
+
+	/** Average wall-ms per FDTD step for the perf monitor (GPU returns 0 until Step 7e). */
+	virtual double FetchAvgStepMs() = 0;
+
+	/** True once the full blast duration is simulated (CPU) / the job has resolved (GPU). */
+	virtual bool IsFinished() const = 0;
+
+	/** Abort + release. Safe to call when nothing is running. */
+	virtual void Stop() = 0;
+};
+
+// ---------------------------------------------------------------------------
 // Worker thread -- evolves the FDTD field in sim-time slices (kept in step with the game thread's
 // elapsed-time target) and publishes pressure snapshots under a lock. Touches only the pure C++
 // solver (no UObjects / world); the solver + grid are voxelized on the game thread BEFORE launch and
 // the grid geometry is const during the run.
 // ---------------------------------------------------------------------------
-class FAcousticFDTDWorker : public FRunnable
+class FAcousticFDTDWorker : public FRunnable, public IAcousticFieldRunner
 {
 public:
 	FAcousticFDTDWorker(FAcousticFDTDSolver* InSolver,
@@ -87,11 +122,11 @@ public:
 	virtual void Stop() override { bStop.store(true); }
 
 	/** True once Run() has stepped the solver to the full blast duration (or been stopped). */
-	bool IsFinished() const { return bFinished.load(); }
+	virtual bool IsFinished() const override { return bFinished.load(); }
 
-	void SetElapsedTarget(double T) { ElapsedTarget.store(T); }
+	virtual void SetElapsedTarget(double T) override { ElapsedTarget.store(T); }
 
-	bool FetchSnapshot(TArray<float>& Out)
+	virtual bool FetchSnapshot(TArray<float>& Out) override
 	{
 		FScopeLock Lock(&PublishLock);
 		if (Snapshot.Num() == 0)
@@ -103,7 +138,7 @@ public:
 	}
 
 	// Step 8b -- the fine-resolution probe history (one sample per solver step), published copy.
-	bool FetchProbeHistory(TArray<float>& Out)
+	virtual bool FetchProbeHistory(TArray<float>& Out) override
 	{
 		FScopeLock Lock(&PublishLock);
 		if (PublishedProbe.Num() == 0)
@@ -115,7 +150,7 @@ public:
 	}
 
 	// Phase 2D -- the completed per-cell impulse integral (published once at blast end).
-	bool FetchImpulseField(TArray<FVector3f>& Out)
+	virtual bool FetchImpulseField(TArray<FVector3f>& Out) override
 	{
 		FScopeLock Lock(&PublishLock);
 		if (PublishedImpulse.Num() == 0)
@@ -127,7 +162,7 @@ public:
 	}
 
 	// Phase 4 Step 6 -- average wall-ms per FDTD step (published under the lock for the perf monitor).
-	double FetchAvgStepMs()
+	virtual double FetchAvgStepMs() override
 	{
 		FScopeLock Lock(&PublishLock);
 		return PublishedAvgStepMs;
@@ -166,6 +201,165 @@ private:
 	TArray<float>       PublishedProbe;            // Step 8b -- published copy (under PublishLock)
 	TArray<FVector3f>   PublishedImpulse;          // Phase 2D -- published impulse integral (under lock)
 	double              PublishedAvgStepMs = 0.0;  // Step 6 -- avg wall-ms per FDTD step (under lock)
+};
+
+// ---------------------------------------------------------------------------
+// Phase 5 Step 7d-3 -- GPU field runner: wraps the streaming compute-shader blast job (Step 7d-2). NO
+// thread -- SetElapsedTarget is the per-tick PUMP that advances + polls the job, so the blast streams
+// across a few frames on the render thread (no game-thread hitch). Serves the SAME outputs the CPU worker
+// does: the PEAK field for damage + the reach-map slice, the impulse field for the throw, the probe
+// history. The job resolves ONCE; the served pressure field is the per-cell PEAK (a static reach-map),
+// not a live wave. All coefficients/sources are read from the already-Init'd solver via the SHARED
+// PrepareBlastSource helper, so the GPU re-derives nothing -> exact parity with the CPU path (Step 7c/7d).
+// ---------------------------------------------------------------------------
+class FAcousticGPURunner : public IAcousticFieldRunner
+{
+public:
+	FAcousticGPURunner(const FAcousticFDTDSolver& Solver,
+		const TArray<UE::RealisticExplosions::Voxel::FBlastSource>& Sources, double BlastDuration_s,
+		const FIntVector& ProbeCell, bool bAccumulateImpulse)
+	{
+		using namespace UE::RealisticExplosions;
+		const FExplosionVoxelGrid& G = Solver.Grid;
+		if (Solver.dt_s <= 0.0 || G.NumCells() <= 0)
+		{
+			return;   // invalid -> Job stays null -> IsFinished() true, all fetches return false
+		}
+
+		// Steps to cover the blast duration at the solver's CFL timestep (== the CPU worker's horizon).
+		const int32 NumSteps = FMath::Max(1,
+			static_cast<int32>(FMath::CeilToDouble(BlastDuration_s / Solver.dt_s)));
+		NumStepsTotal = NumSteps;   // Step 7e -- for the resolve-time/step perf readout
+		ChunkSteps = FMath::Max(1, UExplosionLabDeveloperSettings::Get()->GPUChunkSteps);   // Step 7e -- tunable pacing
+
+		// Coefficients from the already-Init'd + configured solver (so the GPU re-derives nothing).
+		GPU::FAcousticGPUBlastParams P;
+		P.Nx = G.Nx; P.Ny = G.Ny; P.Nz = G.Nz;
+		P.NumSteps = static_cast<uint32>(NumSteps);
+		P.VelCoef  = static_cast<float>(Solver.dt_s / (Solver.Density_kgm3 * Solver.dx_m));
+		P.PreCoef  = static_cast<float>(Solver.Density_kgm3 * Solver.SoundSpeed_mps * Solver.SoundSpeed_mps
+			* Solver.dt_s / Solver.dx_m);
+		P.bAbsorbing = Solver.bAbsorbingBoundaries;
+		P.MurK = static_cast<float>((Solver.SoundSpeed_mps * Solver.dt_s - Solver.dx_m)
+			/ (Solver.SoundSpeed_mps * Solver.dt_s + Solver.dx_m));
+		P.bNonlinear        = Solver.bNonlinear;
+		P.NonlinearStrength = static_cast<float>(Solver.NonlinearStrength);
+		P.NonlinearClamp    = static_cast<float>(Solver.NonlinearClamp);
+		P.AmbientPa         = static_cast<float>(Solver.AmbientPressure_Pa);
+
+		// Per-source GPU spec + per-step Friedlander amplitudes, via the SHARED PrepareBlastSource helper
+		// (the CPU worker uses the same prep -> no drift). Amplitudes flattened [step * NumSources + s].
+		const int32 NS = Sources.Num();
+		TArray<GPU::FAcousticGPUSourceSpec> GpuSources;
+		GpuSources.Reserve(NS);
+		TArray<Voxel::FPreparedBlastSource, TInlineAllocator<8>> Prep;
+		Prep.Reserve(NS);
+		for (const Voxel::FBlastSource& Src : Sources)
+		{
+			const Voxel::FPreparedBlastSource Pr = Voxel::PrepareBlastSource(Src);
+			Prep.Add(Pr);
+			GPU::FAcousticGPUSourceSpec GS;
+			GS.CellX = Pr.Cell.X; GS.CellY = Pr.Cell.Y; GS.CellZ = Pr.Cell.Z;
+			GS.SigPar  = static_cast<float>(Pr.SigPar);
+			GS.SigPerp = static_cast<float>(Pr.SigPerp);
+			GS.AxisX = static_cast<float>(Pr.Axis.X);
+			GS.AxisY = static_cast<float>(Pr.Axis.Y);
+			GS.AxisZ = static_cast<float>(Pr.Axis.Z);
+			GpuSources.Add(GS);
+		}
+
+		TArray<float> Amps;
+		if (NS > 0)
+		{
+			Amps.SetNumUninitialized(NumSteps * NS);
+			for (int32 n = 0; n < NumSteps; ++n)
+			{
+				const double t = n * Solver.dt_s;
+				for (int32 s = 0; s < NS; ++s)
+				{
+					const Voxel::FPreparedBlastSource& Pr = Prep[s];
+					Amps[n * NS + s] = static_cast<float>((t <= Pr.Tplus)
+						? UExplosionMathLibrary::FriedlanderPressure(t, Pr.Pso, Pr.Tplus, Pr.b) : 0.0);
+				}
+			}
+		}
+
+		// UFC throw gains baked into the impulse field, mirroring the CPU AdvanceBlast accumulation:
+		// DragScale = G_drag*dt/c (momentum flux), DiffScale = G_diff*dt (positive-pressure). Read from the
+		// solver (the component set ImpulseDragGain=AcousticForceGain, ImpulseDiffGain=VelocityGain).
+		const float DragScale = static_cast<float>(Solver.ImpulseDragGain * Solver.dt_s / Solver.SoundSpeed_mps);
+		const float DiffScale = static_cast<float>(Solver.ImpulseDiffGain * Solver.dt_s);
+		const int32 ProbeIdx = G.InBounds(ProbeCell.X, ProbeCell.Y, ProbeCell.Z)
+			? G.Index(ProbeCell.X, ProbeCell.Y, ProbeCell.Z) : -1;
+
+		Job = GPU::BeginBlastJob(P, Solver.Solid, GpuSources, Amps, bAccumulateImpulse, DragScale, DiffScale, ProbeIdx);
+	}
+
+	virtual ~FAcousticGPURunner() override
+	{
+		Job.Reset();   // drop our ref; pending render commands co-own the job -> released render-side
+	}
+
+	// The per-tick PUMP: enqueue another chunk of steps + a poll. Fast-to-completion (ignores the
+	// wall-clock target) so the throw/damage resolve a few frames after detonation. Both calls are
+	// idempotent once the job is fully dispatched / resolved.
+	virtual void SetElapsedTarget(double /*ElapsedSeconds*/) override
+	{
+		if (!Job.IsValid()) { return; }
+		// Step 7e -- end-to-end resolve timing: start on the first pump, stop the tick the job first resolves.
+		if (!bTimingStarted) { ResolveStartSeconds = FPlatformTime::Seconds(); bTimingStarted = true; }
+		++PumpFrames;
+		UE::RealisticExplosions::GPU::AdvanceBlastJob(Job, ChunkSteps);
+		UE::RealisticExplosions::GPU::PollBlastJob(Job);
+		if (!bResolveLogged && UE::RealisticExplosions::GPU::JobIsResolved(Job))
+		{
+			const double TotalMs = (FPlatformTime::Seconds() - ResolveStartSeconds) * 1000.0;
+			AvgResolveMsPerStep  = TotalMs / FMath::Max(1, NumStepsTotal);
+			bResolveLogged = true;
+			UE_LOG(LogTemp, Display,
+				TEXT("RX Acoustic GPU: %d steps resolved in %.1f ms over %d frame(s) (%.4f ms/step amortized, "
+				     "incl. streaming + readback)."),
+				NumStepsTotal, TotalMs, PumpFrames, AvgResolveMsPerStep);
+		}
+	}
+
+	// The PEAK field (per-cell max |p| over the blast) -> AccumulatePeakOverpressure damage + the static
+	// reach-map debug slice. Returns false until the job resolves.
+	virtual bool FetchSnapshot(TArray<float>& Out) override
+	{
+		return Job.IsValid() && UE::RealisticExplosions::GPU::JobGetPeak(Job, Out);
+	}
+
+	virtual bool FetchImpulseField(TArray<FVector3f>& Out) override
+	{
+		return Job.IsValid() && UE::RealisticExplosions::GPU::JobGetImpulse(Job, Out);
+	}
+
+	virtual bool FetchProbeHistory(TArray<float>& Out) override
+	{
+		return Job.IsValid() && UE::RealisticExplosions::GPU::JobGetProbe(Job, Out);
+	}
+
+	// Step 7e -- end-to-end RESOLVE time / step (incl. cross-frame streaming + readback latency), NOT pure GPU
+	// compute like the CPU worker. Feeds the perf monitor's Voxel-ms for a CPU-vs-GPU comparison.
+	virtual double FetchAvgStepMs() override { return AvgResolveMsPerStep; }
+
+	virtual bool IsFinished() const override
+	{
+		return !Job.IsValid() || UE::RealisticExplosions::GPU::JobIsResolved(Job);
+	}
+
+	virtual void Stop() override {}   // no thread to stop; release happens in the dtor (render cmds co-own)
+
+private:
+	TSharedPtr<UE::RealisticExplosions::GPU::FAcousticGPUJob> Job;
+	int32  ChunkSteps = 2048;          // Step 7e -- steps enqueued per pump (from GPUChunkSteps dev setting)
+	int32  NumStepsTotal = 0;          // Step 7e -- for the resolve-time/step perf readout
+	double ResolveStartSeconds = 0.0;  // Step 7e -- wall clock at the first pump
+	double AvgResolveMsPerStep = 0.0;  // Step 7e -- end-to-end resolve ms / step (FetchAvgStepMs)
+	int32  PumpFrames = 0;             // Step 7e -- ticks pumped (frames to resolve)
+	bool   bTimingStarted = false;
+	bool   bResolveLogged = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -209,9 +403,14 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center, 
 	// Phase 4 Step 3 -- clamp the per-component budget by the project-wide ceiling (Project Settings ->
 	// Plugins -> Real Explosion) so no detonation can exceed the global CPU cap.
 	// Phase 5 Step 8 -- a far blast carries a reduced LOD budget (LODCellBudget > 0); near/no-view -> full.
-	const int32 BaseBudget = (LODCellBudget > 0) ? LODCellBudget : MaxVoxelCells;
-	const int64 Budget = FMath::Max<int64>(1,
-		FMath::Min<int64>(BaseBudget, UExplosionLabDeveloperSettings::Get()->MaxVoxelCellsCeiling));
+	// Phase 5 Step 7e -- the GPU path runs a MUCH finer grid the CPU couldn't step in real time: use the GPU
+	// base budget + the (higher) GPU ceiling when bUseGPUAcousticSolver; the CPU path is unchanged.
+	const UExplosionLabDeveloperSettings* DevSettings = UExplosionLabDeveloperSettings::Get();
+	const bool  bGPU       = DevSettings->bUseGPUAcousticSolver;
+	const int32 FullBudget = bGPU ? DevSettings->GPUVoxelCellBudget : MaxVoxelCells;
+	const int32 Ceiling    = bGPU ? DevSettings->GPUMaxVoxelCellsCeiling : DevSettings->MaxVoxelCellsCeiling;
+	const int32 BaseBudget = (LODCellBudget > 0) ? LODCellBudget : FullBudget;
+	const int64 Budget = FMath::Max<int64>(1, FMath::Min<int64>(BaseBudget, Ceiling));
 	if ((int64)N * N * N > Budget)
 	{
 		const int32 NBudget = FMath::Max(1, (int32)FMath::Pow((double)Budget, 1.0 / 3.0));
@@ -244,6 +443,14 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center, 
 		const UExplosionLabDeveloperSettings* Settings = UExplosionLabDeveloperSettings::Get();
 		Solver.SetNonlinear(Settings->bNonlinearShockOnShock, Settings->NonlinearStrength);
 	}
+
+	// Phase 5 -- throw-coupling gains baked into the per-cell impulse field. BOTH the DIFFRACTION (linear)
+	// and DRAG (quadratic) terms use this component's AcousticForceGain -- the single IN-GRID throw knob, on
+	// the voxel field's amplitude scale. (The out-of-grid analytical Path B uses its own VelocityGain, on a
+	// different [~1000x] scale.) Both terms present -> the in-grid throw scales with charge the SAME way Path
+	// B does (linear + quadratic); the two knobs are tuned to agree at a reference charge.
+	Solver.ImpulseDiffGain = AcousticForceGain;
+	Solver.ImpulseDragGain = AcousticForceGain;
 
 	// Exclude non-structural actors from voxelization so they don't become walls: the epicenter itself
 	// and the Probe Actor marker (a WorldStatic mesh would otherwise voxelize its own cells solid,
@@ -351,6 +558,7 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 	CachedBaseBlastDamage = 100.0;
 	CachedBlastDamageType = nullptr;
 	CachedChargeShape     = FChargeGeometry();   // Phase 5 Step 2 -- default Sphere -> isotropic source
+	CachedVelocityGain    = 1.0e-4;              // Phase 5 -- analytical throw coupling (in-grid magnitude)
 	if (const AExplosionEpicenter* Epi = Cast<AExplosionEpicenter>(GetOwner()))
 	{
 		if (Epi->Profile)
@@ -359,7 +567,8 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 			bProfileWantsDamage   = Epi->Profile->bApplyExplosionDamage;
 			CachedBaseBlastDamage = Epi->Profile->BaseBlastDamage;
 			CachedBlastDamageType = Epi->Profile->BlastDamageType;
-			CachedChargeShape     = Epi->Profile->Geometry;   // Phase 5 Step 2 -- directional acoustic source
+			CachedChargeShape     = Epi->Profile->Geometry;        // Phase 5 Step 2 -- directional acoustic source
+			CachedVelocityGain    = Epi->Profile->VelocityGain;    // Phase 5 -- in-grid throw magnitude gain
 		}
 	}
 
@@ -380,8 +589,12 @@ void UExplosionAcousticSolverComponent::StartSolverWorker(const FVector& Center)
 		// Phase 5 Step 8 -- LOD/budget gate (we are about to become a NEW lead). Over the concurrent-grid
 		// cap -> analytical-only fallback (the epicenter's Path B + GC throw still run; just no voxel field);
 		// otherwise take the distance-scaled cell budget so far blasts voxelize coarser.
+		// Phase 5 Step 7e -- the GPU path uses the (much larger) GPU base budget; CPU uses MaxVoxelCells.
+		const UExplosionLabDeveloperSettings* DevSettings = UExplosionLabDeveloperSettings::Get();
+		const int32 LODBaseBudget = DevSettings->bUseGPUAcousticSolver
+			? DevSettings->GPUVoxelCellBudget : MaxVoxelCells;
 		const UExplosionLabSubsystem::FAcousticLODDecision LOD =
-			Lab->ResolveAcousticLODForBlast(Center, MaxVoxelCells);
+			Lab->ResolveAcousticLODForBlast(Center, LODBaseBudget);
 		if (!LOD.bAllowGrid)
 		{
 			StopSolverWorker();
@@ -458,9 +671,20 @@ void UExplosionAcousticSolverComponent::RebuildSharedGrid()
 	}
 	SourceCell = Sources[0].Cell;   // representative cell for the debug draws
 
-	Worker = new FAcousticFDTDWorker(&Solver, Sources, BlastDuration_s, ProbeCell,
-		/*bAccumulateImpulse*/ bDriveForces);
-	WorkerThread = FRunnableThread::Create(Worker, TEXT("RXAcousticFDTD"));
+	// Phase 5 Step 7d-3 -- run the field on the GPU (compute job, no thread) or the CPU (worker thread),
+	// per the project setting. Both implement IAcousticFieldRunner, so every consumer below is unchanged.
+	if (UExplosionLabDeveloperSettings::Get()->bUseGPUAcousticSolver)
+	{
+		Runner = new FAcousticGPURunner(Solver, Sources, BlastDuration_s, ProbeCell,
+			/*bAccumulateImpulse*/ bDriveForces);
+	}
+	else
+	{
+		FAcousticFDTDWorker* W = new FAcousticFDTDWorker(&Solver, Sources, BlastDuration_s, ProbeCell,
+			/*bAccumulateImpulse*/ bDriveForces);
+		WorkerThread = FRunnableThread::Create(W, TEXT("RXAcousticFDTD"));
+		Runner = W;
+	}
 
 	// Register/refresh as an active acoustic lead at the cluster centre (for the join + Path B queries).
 	if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
@@ -503,18 +727,18 @@ void UExplosionAcousticSolverComponent::StopSolverWorker()
 {
 	if (WorkerThread)
 	{
-		if (Worker)
+		if (Runner)
 		{
-			Worker->Stop();
+			Runner->Stop();   // signal the CPU worker thread to abort before joining
 		}
 		WorkerThread->WaitForCompletion();
 		delete WorkerThread;
 		WorkerThread = nullptr;
 	}
-	if (Worker)
+	if (Runner)
 	{
-		delete Worker;
-		Worker = nullptr;
+		delete Runner;   // virtual dtor -> correct delete of the CPU worker OR the GPU runner
+		Runner = nullptr;
 	}
 }
 
@@ -533,16 +757,16 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	if (Worker)
+	if (Runner)
 	{
 		BlastElapsed_s += DeltaTime;
-		Worker->SetElapsedTarget(BlastElapsed_s);
+		Runner->SetElapsedTarget(BlastElapsed_s);   // CPU: wall-clock target; GPU: advance + poll the job
 
-		// Phase 4 Step 6 -- report the worker's average voxel-FDTD step time to the Lab subsystem; the
+		// Phase 4 Step 6 -- report the runner's average voxel-FDTD step time to the Lab subsystem; the
 		// solver's per-frame perf sample folds it in (PushPerfSample), so the monitor shows voxel cost.
 		if (UExplosionLabSubsystem* Lab = UExplosionLabSubsystem::Get(this))
 		{
-			Lab->SetLatestVoxelStepMs(static_cast<float>(Worker->FetchAvgStepMs()));
+			Lab->SetLatestVoxelStepMs(static_cast<float>(Runner->FetchAvgStepMs()));
 		}
 	}
 	if (bDrawVoxelization && bVoxelized)
@@ -553,8 +777,8 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 	// Fetch the latest published field once, then use it for damage / probe / the debug slice. Forces
 	// are NOT applied per-tick anymore: the wave's impulse is integrated at FDTD resolution on the
 	// worker and applied once at blast end (ApplyFieldImpulses), so the throw is frame-rate-independent.
-	if (Worker && (bApplyFieldDamage || bRecordProbe || bDrawPressureField)
-		&& Worker->FetchSnapshot(FieldSnapshot))
+	if (Runner && (bApplyFieldDamage || bRecordProbe || bDrawPressureField)
+		&& Runner->FetchSnapshot(FieldSnapshot))
 	{
 		if (bApplyFieldDamage)  { AccumulatePeakOverpressure(); }
 		if (bRecordProbe)       { RecordProbeSample(); }
@@ -577,7 +801,7 @@ void UExplosionAcousticSolverComponent::TickComponent(float DeltaTime, ELevelTic
 	// duration (not merely when wall-clock BlastElapsed elapses). At normal speed a large grid lags
 	// real time, so gating on the worker's completion gives the complete, frame-rate-independent
 	// probe history + peak overpressure (otherwise the report grabs a truncated early-time history).
-	if (Worker && !bBlastEndHandled && Worker->IsFinished())
+	if (Runner && !bBlastEndHandled && Runner->IsFinished())
 	{
 		if (bDriveForces)      { ApplyFieldImpulses(); }
 		if (bApplyFieldDamage) { ApplyFieldDamage(); }
@@ -596,20 +820,41 @@ void UExplosionAcousticSolverComponent::ApplyFieldImpulses()
 {
 	UWorld* World = GetWorld();
 	const FExplosionVoxelGrid& G = Solver.Grid;
-	if (!World || !Worker)
+	if (!World || !Runner || ClusterSources.Num() == 0)
 	{
 		return;
 	}
 
-	// Fetch the worker's completed per-cell momentum-flux impulse J(c) = integral (p*v)/c dt (FDTD
-	// resolution -> frame-rate-independent). One AddImpulse per in-grid rigid body at its cell.
-	TArray<FVector3f> Impulse;
-	if (!Worker->FetchImpulseField(Impulse) || Impulse.Num() != G.NumCells())
+	// Phase 5 -- the in-grid throw MAGNITUDE comes from the calibrated ANALYTICAL model (so it scales with
+	// charge IDENTICALLY to the out-of-grid Path B throw -- the LINEAR voxel field spreads ~1/R from a fixed
+	// near-field seed, so its own magnitude scales wrong with charge). The voxel impulse field is used ONLY
+	// for GEOMETRY: the diffracted DIRECTION + a 0..1 SHIELDING factor (and, via its directional soft source,
+	// the charge-shape lobe), normalized by the free-field envelope at each radius so its arbitrary scale
+	// cancels. (The voxel field's AcousticForceGain no longer affects the throw -- it cancels in the ratio.)
+	TArray<FVector3f> Jv;
+	if (!Runner->FetchImpulseField(Jv) || Jv.Num() != G.NumCells())
 	{
 		return;
 	}
+
+	// Radial free-field envelope: max |J_voxel| over cells at each integer cell-distance from the source.
+	// In open directions this is the unobstructed value; a cell behind a wall is lower -> shielding < 1.
+	const int32 MaxR = FMath::CeilToInt(FVector(G.Nx, G.Ny, G.Nz).Size()) + 1;
+	TArray<float> MaxImp;
+	MaxImp.Init(0.0f, MaxR);
+	for (int32 k = 0; k < G.Nz; ++k)
+	for (int32 j = 0; j < G.Ny; ++j)
+	for (int32 i = 0; i < G.Nx; ++i)
+	{
+		const int32 r = FMath::RoundToInt(
+			FVector(i - SourceCell.X, j - SourceCell.Y, k - SourceCell.Z).Size());
+		if (r >= 0 && r < MaxR)
+		{
+			MaxImp[r] = FMath::Max(MaxImp[r], Jv[G.Index(i, j, k)].Size());
+		}
+	}
+
 	const FBox Bounds = G.WorldBounds();
-
 	FCollisionObjectQueryParams ObjParams;
 	ObjParams.AddObjectTypesToQuery(ECC_PhysicsBody);
 	ObjParams.AddObjectTypesToQuery(ECC_WorldDynamic);
@@ -634,25 +879,67 @@ void UExplosionAcousticSolverComponent::ApplyFieldImpulses()
 		}
 		Done.Add(Prim);
 
+		const FVector BodyPos = Prim->GetComponentLocation();
 		int32 i, j, k;
-		if (!G.WorldToCell(Prim->GetComponentLocation(), i, j, k))
+		if (!G.WorldToCell(BodyPos, i, j, k))
 		{
-			continue;   // body not inside the grid this frame
+			continue;   // body not inside the grid
 		}
-		// J = integral(p*v)/c dt * gain (gain = lumped effective area; units (Pa.s)*m^2 -> N.s impulse).
-		const FVector J = FVector(Impulse[G.Index(i, j, k)]) * AcousticForceGain;
-		if (!J.IsNearlyZero())
+
+		// Nearest cluster source -> distance + charge (handles multi-blast; single blast = the one source).
+		const FAcousticSourceSpec* Src = &ClusterSources[0];
+		double BestDistSq = TNumericLimits<double>::Max();
+		for (const FAcousticSourceSpec& S : ClusterSources)
 		{
-			Prim->AddImpulse(J, NAME_None, /*bVelChange*/ false);
+			const double D2 = FVector::DistSquared(BodyPos, S.Pos);
+			if (D2 < BestDistSq) { BestDistSq = D2; Src = &S; }
+		}
+		const double R_cm = FMath::Sqrt(BestDistSq);
+		if (R_cm < 1.0) { continue; }   // co-located -> skip degenerate
+		const double R_m = R_cm * 0.01;
+
+		// ANALYTICAL (isotropic) magnitude -- the SAME calibrated impulse Path B applies at this distance:
+		// diffraction i+ (linear) + drag (quadratic), both * VelocityGain. NO ShapeF here -- the voxel field's
+		// directional soft source already carries the charge-shape lobe (side cells have larger |J_voxel|),
+		// so the geometry factor below supplies it; multiplying by ShapeF too would double-count it.
+		const double Z      = UExplosionMathLibrary::ScaledDistance(R_m, Src->Charge_kgTNT);
+		const double Pso    = UExplosionMathLibrary::PeakOverpressure(Z);
+		const double Tplus  = UExplosionMathLibrary::PositiveDuration(Z, Src->Charge_kgTNT);
+		const double bDecay = UExplosionMathLibrary::DecayCoefficient(Z, CachedBurstGeometry, EWaveTarget::Incident);
+		const double M = UExplosionSolverComponent::ComputeRadialImpulseStrength(
+				R_m, Src->Charge_kgTNT, CachedBurstGeometry, CachedVelocityGain)
+			+ CachedVelocityGain * UExplosionMathLibrary::DynamicPressureImpulse(Pso, Tplus, bDecay);
+
+		// GEOMETRY factor: diffracted direction + shielding, from the voxel impulse normalized by the
+		// free-field envelope at this radius (the arbitrary voxel scale cancels). Deep shadow / no reference
+		// -> shielding ~0 -> negligible throw.
+		const FVector JvBody(Jv[G.Index(i, j, k)]);
+		// Free-field reference at the body's EXACT radius. MaxImp[r] (max over the integer-radius shell) sits
+		// at the shell's INNER edge ~ radius r-0.5 (where the field is strongest), so treat it as a sample
+		// there and interpolate at the body's continuous radius -- otherwise an OPEN body reads shield < 1
+		// (biased low, worsening at high charge where the 1/R^2 drag field is steeper).
+		const double Rf  = FVector(i - SourceCell.X, j - SourceCell.Y, k - SourceCell.Z).Size();
+		const int32  r0  = FMath::Clamp(FMath::RoundToInt(Rf), 0, MaxR - 1);
+		const int32  r1  = FMath::Min(r0 + 1, MaxR - 1);
+		const double Ref = FMath::Lerp(static_cast<double>(MaxImp[r0]), static_cast<double>(MaxImp[r1]),
+			FMath::Clamp(Rf - r0 + 0.5, 0.0, 1.0));
+		const FVector Dir   = JvBody.GetSafeNormal();
+		const double  Shield = (Ref > UE_SMALL_NUMBER && !Dir.IsNearlyZero())
+			? FMath::Clamp(static_cast<double>(JvBody.Size()) / Ref, 0.0, 1.0) : 0.0;
+
+		const FVector Throw = Dir * (M * Shield);
+		if (!Throw.IsNearlyZero())
+		{
+			Prim->AddImpulse(Throw, NAME_None, /*bVelChange*/ false);
 			++Hit;
 		}
 	}
-	UE_LOG(LogTemp, Display, TEXT("RX Acoustic: integrated field impulse -> %d body(ies)."), Hit);
+	UE_LOG(LogTemp, Display, TEXT("RX Acoustic: analytical+shielded field impulse -> %d body(ies)."), Hit);
 }
 
 bool UExplosionAcousticSolverComponent::IsActiveAndContains(const FVector& WorldPos) const
 {
-	return (Worker != nullptr) && bVoxelized && Solver.Grid.WorldBounds().IsInside(WorldPos);
+	return (Runner != nullptr) && bVoxelized && Solver.Grid.WorldBounds().IsInside(WorldPos);
 }
 
 void UExplosionAcousticSolverComponent::AccumulatePeakOverpressure()
@@ -751,7 +1038,7 @@ void UExplosionAcousticSolverComponent::ReportProbe()
 	// reconstructed from the solver timestep (one sample per dt), giving sub-ms resolution -- enough to
 	// resolve the direct pulse from the secondary (wall-reflection) peak.
 	TArray<float> Fine;
-	if (!Worker || !Worker->FetchProbeHistory(Fine) || Fine.Num() == 0)
+	if (!Runner || !Runner->FetchProbeHistory(Fine) || Fine.Num() == 0)
 	{
 		if (bRecordProbe)
 		{

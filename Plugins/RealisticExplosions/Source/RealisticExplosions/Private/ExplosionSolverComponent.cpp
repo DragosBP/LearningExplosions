@@ -744,8 +744,17 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 
 		if (Stage == 0 && SimTime_s >= Ta)   // (1) outward push when the front reaches this body
 		{
-			const double Sp = ComputeRadialImpulseStrength(
-				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain) * ShapeF;
+			// UFC 3-340-02 total object loading = diffraction impulse (i+, LINEAR in Pso) + drag impulse
+			// (dynamic pressure i_drag = integral p^2/(rho*c^2) dt, QUADRATIC). BOTH terms use THIS path's
+			// analytical gain VelocityGain. (The in-grid voxel path uses its own AcousticForceGain -- the
+			// analytical and voxel fields are on different amplitude scales [~1000x], so each path keeps ONE
+			// consistent gain, tuned to agree at a reference charge.) Adding the drag term makes the
+			// out-of-grid throw scale with charge the SAME way the in-grid throw does (linear + quadratic).
+			const double bDecay = UExplosionMathLibrary::DecayCoefficient(Z, BurstGeometry, EWaveTarget::Incident);
+			const double iDrag  = UExplosionMathLibrary::DynamicPressureImpulse(Pso, Tplus, bDecay);
+			const double Sp = (ComputeRadialImpulseStrength(
+				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain)
+				+ ActiveProfile->VelocityGain * iDrag) * ShapeF;
 			Prim->AddImpulse(Dir * static_cast<float>(Sp), NAME_None, /*bVelChange=*/ false);
 			Stage = 1;
 			++PushedCount;

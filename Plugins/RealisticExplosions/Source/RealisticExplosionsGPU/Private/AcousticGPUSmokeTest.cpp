@@ -85,7 +85,8 @@ namespace UE::RealisticExplosions::GPU
 				GraphBuilder.Execute();
 			});
 
-		// Poll the readback on the game thread (ready a few frames later) and verify the values.
+		// Poll readiness on the game thread (IsReady is safe there); but FRHIGPUBufferReadback::Lock must
+		// run on the RENDER thread, so do the Lock/verify/log inside a render command once it's ready.
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
 			[Readback, NumElements, InScale, InBias](float) -> bool
 			{
@@ -93,27 +94,31 @@ namespace UE::RealisticExplosions::GPU
 				{
 					return true;   // not done yet -> keep polling next frame
 				}
-				const float* Data = static_cast<const float*>(Readback->Lock(NumElements * sizeof(float)));
-				if (!Data)
-				{
-					UE_LOG(LogTemp, Error, TEXT("RX GPU smoke test: readback Lock returned null."));
-					return false;
-				}
-				double MaxErr = 0.0;
-				for (int32 i = 0; i < NumElements; ++i)
-				{
-					const double Expected = static_cast<double>(InScale) * i + InBias;
-					MaxErr = FMath::Max(MaxErr, FMath::Abs(static_cast<double>(Data[i]) - Expected));
-				}
-				const float First = Data[0];
-				const float Last  = Data[NumElements - 1];
-				Readback->Unlock();
+				ENQUEUE_RENDER_COMMAND(RXGPUSmokeTestReadbackLock)(
+					[Readback, NumElements, InScale, InBias](FRHICommandListImmediate&)
+					{
+						const float* Data = static_cast<const float*>(Readback->Lock(NumElements * sizeof(float)));
+						if (!Data)
+						{
+							UE_LOG(LogTemp, Error, TEXT("RX GPU smoke test: readback Lock returned null."));
+							return;
+						}
+						double MaxErr = 0.0;
+						for (int32 i = 0; i < NumElements; ++i)
+						{
+							const double Expected = static_cast<double>(InScale) * i + InBias;
+							MaxErr = FMath::Max(MaxErr, FMath::Abs(static_cast<double>(Data[i]) - Expected));
+						}
+						const float First = Data[0];
+						const float Last  = Data[NumElements - 1];
+						Readback->Unlock();
 
-				const bool bPass = MaxErr < 1e-3;
-				UE_LOG(LogTemp, Display,
-					TEXT("RX GPU smoke test %s: N=%d, scale=%.2f bias=%.2f -> [0]=%.2f [N-1]=%.2f (expected %.2f), maxErr=%.2g"),
-					bPass ? TEXT("PASS") : TEXT("FAIL"), NumElements, InScale, InBias,
-					First, Last, static_cast<double>(InScale) * (NumElements - 1) + InBias, MaxErr);
+						const bool bPass = MaxErr < 1e-3;
+						UE_LOG(LogTemp, Display,
+							TEXT("RX GPU smoke test %s: N=%d, scale=%.2f bias=%.2f -> [0]=%.2f [N-1]=%.2f (expected %.2f), maxErr=%.2g"),
+							bPass ? TEXT("PASS") : TEXT("FAIL"), NumElements, InScale, InBias,
+							First, Last, static_cast<double>(InScale) * (NumElements - 1) + InBias, MaxErr);
+					});
 				return false;   // done -> unregister the ticker
 			}));
 	}

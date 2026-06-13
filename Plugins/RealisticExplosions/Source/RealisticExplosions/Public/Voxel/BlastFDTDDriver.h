@@ -28,6 +28,27 @@ namespace UE::RealisticExplosions::Voxel
 	};
 
 	/**
+	 * Phase 5 Step 7d-3 -- a blast source's precomputed soft-source drive: the Friedlander parameters
+	 * (Pso/Tplus/b at the near-field reference radius) + the directional injection widths (SigPar along
+	 * the axis, SigPerp across it) + the axis. Constant over the blast. Extracted from AdvanceBlast so the
+	 * CPU worker AND the GPU runner derive the source IDENTICALLY (one prep -> no production drift).
+	 */
+	struct FPreparedBlastSource
+	{
+		FIntVector Cell    = FIntVector::ZeroValue;
+		double     Pso     = 0.0;
+		double     Tplus   = 0.0;
+		double     b       = 0.0;
+		double     SigPar  = 1.5;
+		double     SigPerp = 1.5;
+		FVector    Axis    = FVector(0.0, 0.0, 1.0);
+	};
+
+	/** Derive a source's Friedlander drive + directional widths (Rref=1.0, SigmaBase=1.5; volume-preserving
+	 *  SigPar*SigPerp^2 == SigmaBase^3 so the shape redistributes energy, never adds). Pure / deterministic. */
+	FPreparedBlastSource PrepareBlastSource(const FBlastSource& Src);
+
+	/**
 	 * Phase 3 (Step 6) / Phase 5 Step 5a -- step the solver to TargetSimTime_s, injecting EVERY source in
 	 * Sources as a soft Friedlander wave each step. The soft source is ADDITIVE (Pressure[c] += ...), so
 	 * the sources superpose LINEARLY in the one shared field. Resumable: loops from the solver's current

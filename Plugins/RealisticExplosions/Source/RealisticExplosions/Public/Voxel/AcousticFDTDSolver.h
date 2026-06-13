@@ -54,6 +54,15 @@ struct FAcousticFDTDSolver
 	double NonlinearClamp     = 0.3;   // |p/P0| clamp -> bounds c_local for stability
 	double AmbientPressure_Pa = UE::RealisticExplosions::Atmosphere::P0_Pa;
 
+	// Phase 5 -- throw-coupling gains (gameplay) baked into the per-cell impulse integral when OutImpulse is
+	// accumulated: a DIFFRACTION term (LINEAR positive-pressure impulse p+ along v_hat) + a DRAG term
+	// (QUADRATIC momentum-flux p*v/c). Together = the UFC 3-340-02 total object loading, matching the
+	// analytical Path B throw so in-grid and out-of-grid scale identically with charge. Defaults (0, 1) =
+	// drag-only, unweighted (legacy / headless-test behaviour); the component sets them from the Profile's
+	// VelocityGain (diffraction) + the component's AcousticForceGain (drag).
+	double ImpulseDiffGain = 0.0;
+	double ImpulseDragGain = 1.0;
+
 	FAcousticFDTDSolver() = default;
 
 	/**

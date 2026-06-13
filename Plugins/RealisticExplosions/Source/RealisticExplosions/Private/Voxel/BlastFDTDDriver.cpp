@@ -3,6 +3,28 @@
 
 namespace UE::RealisticExplosions::Voxel
 {
+// Phase 5 Step 7d-3 -- derive a source's Friedlander time-history (Pso/Tplus/b from its charge + geometry,
+// at a small near-field reference radius) and its directional injection widths (Phase 5 Step 2: a rod
+// injects as a LINE -> broadside-strong, a plate as a DISC -> axial-strong, a sphere isotropic;
+// volume-preserving SigPar * SigPerp^2 == SigmaBase^3 so the shape redistributes energy, never adds). The
+// CPU worker (AdvanceBlast) and the GPU runner both call this -> one prep, no production drift.
+FPreparedBlastSource PrepareBlastSource(const FBlastSource& Src)
+{
+	const double Rref      = 1.0;
+	const double SigmaBase = 1.5;
+	const double Z    = UExplosionMathLibrary::ScaledDistance(Rref, Src.ChargeMass_kgTNT);
+	const double SrcE = UExplosionMathLibrary::GetChargeSourceElongation(Src.Shape);
+	FPreparedBlastSource P;
+	P.Cell    = Src.Cell;
+	P.Pso     = UExplosionMathLibrary::PeakOverpressure(Z);
+	P.Tplus   = UExplosionMathLibrary::PositiveDuration(Z, Src.ChargeMass_kgTNT);
+	P.b       = UExplosionMathLibrary::DecayCoefficient(Z, Src.Geometry, EWaveTarget::Incident);
+	P.SigPar  = SigmaBase * FMath::Pow(SrcE,  2.0 / 3.0);
+	P.SigPerp = SigmaBase * FMath::Pow(SrcE, -1.0 / 3.0);
+	P.Axis    = Src.Shape.AxisDirection;
+	return P;
+}
+
 void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> Sources,
 	double TargetSimTime_s, const FIntVector& ProbeCell, TArray<float>* OutProbe,
 	TArray<FVector3f>* OutImpulse)
@@ -18,33 +40,14 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> So
 	const bool bImpulse = (OutImpulse != nullptr) && (OutImpulse->Num() == Solver.Grid.NumCells());
 	const float dt_f = static_cast<float>(Solver.dt_s);
 
-	// Precompute EACH source's time-history (Friedlander Pso/Tplus/b from its charge + geometry, at a
-	// small near-field reference radius) and its directional injection widths (Phase 5 Step 2: a rod
-	// injects as a LINE -> broadside-strong, a plate as a DISC -> axial-strong, a sphere isotropic;
-	// volume-preserving SigPar * SigPerp^2 == SigmaBase^3 so the shape redistributes energy, never adds).
-	// Constant over the blast.
-	struct FPreparedSource
-	{
-		FIntVector Cell;
-		double     Pso, Tplus, b, SigPar, SigPerp;
-		FVector    Axis;
-	};
-	const double Rref      = 1.0;
-	const double SigmaBase = 1.5;
-	TArray<FPreparedSource, TInlineAllocator<8>> Prep;
+	// Precompute EACH source's drive via the shared PrepareBlastSource helper -- the SAME prep the GPU
+	// runner uses (Phase 5 Step 7d-3), so the CPU and GPU production paths cannot drift. Constant over
+	// the blast.
+	TArray<FPreparedBlastSource, TInlineAllocator<8>> Prep;
 	Prep.Reserve(Sources.Num());
 	for (const FBlastSource& Src : Sources)
 	{
-		const double Z    = UExplosionMathLibrary::ScaledDistance(Rref, Src.ChargeMass_kgTNT);
-		const double SrcE = UExplosionMathLibrary::GetChargeSourceElongation(Src.Shape);
-		Prep.Add(FPreparedSource{
-			Src.Cell,
-			UExplosionMathLibrary::PeakOverpressure(Z),
-			UExplosionMathLibrary::PositiveDuration(Z, Src.ChargeMass_kgTNT),
-			UExplosionMathLibrary::DecayCoefficient(Z, Src.Geometry, EWaveTarget::Incident),
-			SigmaBase * FMath::Pow(SrcE,  2.0 / 3.0),
-			SigmaBase * FMath::Pow(SrcE, -1.0 / 3.0),
-			Src.Shape.AxisDirection });
+		Prep.Add(PrepareBlastSource(Src));
 	}
 
 	while (Solver.StepCount * Solver.dt_s < TargetSimTime_s)
@@ -52,7 +55,7 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> So
 		const double t = Solver.StepCount * Solver.dt_s;
 		// Inject EVERY source's analytical waveform this step -- the soft source is additive, so the
 		// sources superpose LINEARLY in the one shared field (the multi-blast interaction).
-		for (const FPreparedSource& P : Prep)
+		for (const FPreparedBlastSource& P : Prep)
 		{
 			const double s = (t <= P.Tplus)
 				? UExplosionMathLibrary::FriedlanderPressure(t, P.Pso, P.Tplus, P.b) : 0.0;
@@ -68,17 +71,22 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> So
 		}
 		if (bImpulse)
 		{
-			// Momentum-flux (radiation-pressure) impulse: J += (p * v_vec) / c * dt. The acoustic
-			// intensity p*v points along propagation for an OUTGOING wave (p and v are in phase), so
-			// this accumulates STRICTLY OUTWARD and does NOT cancel over the wave's passage -- unlike
-			// integral(-grad p) dt, which is rho*dv and returns to ~0 once a linear pulse fully passes.
-			// Geometry-aware: ~0 where p is shielded (behind walls), directed along the diffracted wave.
-			// v_vec = staggered face velocities averaged to the cell centre (Vx[i] is the -X face of cell
-			// i; its +X face is Vx[i+1]); domain-edge faces are rigid (0).
+			// Phase 5 -- UFC 3-340-02 total object loading per cell = DRAG (momentum-flux, QUADRATIC) +
+			// DIFFRACTION (positive-pressure, LINEAR) specific impulse, both along the local propagation
+			// direction (geometry-aware: ~0 where p is shielded, directed along the diffracted wave). Gains
+			// baked in (the component sets ImpulseDragGain=AcousticForceGain, ImpulseDiffGain=VelocityGain)
+			// so the in-grid throw matches the analytical Path B throw at every charge:
+			//   J += DragScale*(p*v) + DiffScale*max(p,0)*v_hat,  DragScale=G_drag*dt/c, DiffScale=G_diff*dt
+			// Drag uses SIGNED p -- it does NOT cancel over the wave's passage (p and v reverse together so
+			// p*v stays outward), unlike integral(-grad p) dt which returns to ~0. Diffraction is positive-
+			// phase only (matches i+). Both terms are along v (v_vec = staggered face velocities averaged to
+			// the cell centre: Vx[i] is the -X face; +X face is Vx[i+1]; domain-edge faces rigid=0), so they
+			// collapse to one scalar coefficient times v.
 			const FExplosionVoxelGrid& G = Solver.Grid;
-			const float invC  = (Solver.SoundSpeed_mps > 0.0)
+			const float invC = (Solver.SoundSpeed_mps > 0.0)
 				? static_cast<float>(1.0 / Solver.SoundSpeed_mps) : 0.0f;
-			const float Scale = invC * dt_f;
+			const float DragScale = static_cast<float>(Solver.ImpulseDragGain) * invC * dt_f;   // G_drag * dt/c
+			const float DiffScale = static_cast<float>(Solver.ImpulseDiffGain) * dt_f;           // G_diff * dt
 			for (int32 kk = 0; kk < G.Nz; ++kk)
 			for (int32 jj = 0; jj < G.Ny; ++jj)
 			for (int32 ii = 0; ii < G.Nx; ++ii)
@@ -95,7 +103,13 @@ void AdvanceBlast(FAcousticFDTDSolver& Solver, TArrayView<const FBlastSource> So
 				const float Vxc = 0.5f * (Solver.Vx[Idx] + Vxp);
 				const float Vyc = 0.5f * (Solver.Vy[Idx] + Vyp);
 				const float Vzc = 0.5f * (Solver.Vz[Idx] + Vzp);
-				(*OutImpulse)[Idx] += FVector3f(P * Vxc, P * Vyc, P * Vzc) * Scale;
+				const float Vmag2 = Vxc * Vxc + Vyc * Vyc + Vzc * Vzc;
+				float Coef = P * DragScale;                                     // drag: signed p, momentum flux
+				if (Vmag2 > 1.0e-20f)
+				{
+					Coef += FMath::Max(P, 0.0f) * DiffScale / FMath::Sqrt(Vmag2);   // diffraction: p+ along v_hat
+				}
+				(*OutImpulse)[Idx] += FVector3f(Vxc, Vyc, Vzc) * Coef;
 			}
 		}
 	}

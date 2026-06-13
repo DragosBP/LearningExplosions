@@ -167,6 +167,19 @@ public:
 			  meta = (DisplayName = "Positive Phase Impulse"))
 	static double PositiveImpulse(double Pso_Pa, double PositiveDuration_s, double b);
 
+	/**
+	 * Phase 5 -- drag (momentum-flux) specific impulse: i_drag = integral_0^T+ p(t)^2 / (rho0 * c0^2) dt
+	 * over the Friedlander positive lobe. In free air the voxel field's integral (p*v)/c dt reduces to
+	 * exactly this (v = p/(rho*c) => p*v/c = p^2/(rho*c^2)), so the analytical (out-of-grid) drag matches
+	 * the in-grid voxel drag with the SAME gain. QUADRATIC in Pso (p^2), vs the LINEAR PositiveImpulse
+	 * (diffraction) -- together they form the UFC 3-340-02 total object loading i_total = i_diff + i_drag,
+	 * so the throw scales identically across the grid boundary at every charge mass.
+	 * Source: dynamic-pressure / drag loading -- UFC 3-340-02; Baker, Explosions in Air (1973).
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Dynamic Pressure (Drag) Impulse"))
+	static double DynamicPressureImpulse(double Pso_Pa, double PositiveDuration_s, double b);
+
 	// ===== Empirical negative-phase parameters (Rigby 2014) =====
 
 	/** Empirical peak underpressure |p_r,min|(Z) in Pa. Source: Rigby 2014 Eq. 3 piecewise. */

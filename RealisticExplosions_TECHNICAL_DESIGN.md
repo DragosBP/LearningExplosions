@@ -1,8 +1,13 @@
 # RealisticExplosions -- Technical Design Document
 
-ASCII-only. Last updated 2026-06-11 (Phase 3 COMPLETE through Step 9b + Phase 4 COMPLETE, Steps 1-8 +
+ASCII-only. Last updated 2026-06-13 (Phase 3 COMPLETE through Step 9b + Phase 4 COMPLETE, Steps 1-8 +
 PHASE 5 Theme 1 [directional follow-ups, Steps 1-4] DONE + Theme 2 [multi-blast, Steps 5a-5c DONE; Step 6
-nonlinear code+headless DONE, PIE pending]). Phase 3:
+nonlinear code+headless DONE, PIE pending] + Theme 3 [GPU voxel solver: compute-shader FDTD port 7a-7f DONE
+-- CPU/GPU parity proven, a flag-gated GPU runner drives the in-grid throw/damage/probe across frames, 7e
+adds a GPU cell-budget scale-up + perf readout + LOD, and 7f makes voxelization bounded (~7x faster, no
+detonation hitch)] + a THROW MODEL where the in-grid throw uses the calibrated ANALYTICAL magnitude (UFC
+diffraction+drag) and the voxel field ONLY for geometry (shielding + diffracted direction), so in-grid and
+out-of-grid scale identically with charge mass. PHASE 5 COMPLETE (all three themes). Phase 3:
 voxel acoustic hybrid solver -- grid, FDTD core, boundaries, hybrid source coupling, scene voxelization,
 real-time async run, geometry-aware forces + damage, confined/bunker showcase (emergent secondary shock
 + doorway diffraction), worker-side reverberation probe, Step 9 (cell-budget perf cap + voxelization
@@ -147,8 +152,13 @@ Functionalities PLANNED:
   - Phase 2D backlog: per-cluster crumble timing; full Kingery-Bulmash reflected; (scorch decals etc.
     moved to Phase 6).
   - Phase 5 Theme 1 (directional follow-ups) + Theme 2 (multi-blast: shared multi-source grid, loose-debris
-    re-push, opt-in nonlinear shock-on-shock) are DONE; Theme 3 (GPU voxel solver + hybrid-seam scale-up +
-    LOD) remains. (Networking is OUT of Phase 5 scope.)
+    re-push, opt-in nonlinear shock-on-shock) are DONE. Theme 3 (GPU voxel solver) 7a-7f DONE -- CPU/GPU
+    bit-parity proven, a flag-gated (bUseGPUAcousticSolver) GPU runner streams the blast across frames and
+    drives the same throw/damage/probe, 7e adds a GPU cell-budget scale-up + perf readout + LOD, and 7f makes
+    voxelization bounded (~7x faster). The THROW MODEL is analytical-magnitude + voxel-geometry (3.2c).
+    PHASE 5 COMPLETE. FOLLOW-UPS (parked): the bounded voxelization degrades for debris-cluttered grids
+    (per-component cell test / async-worker / GPU voxelization); a true GPU-timestamp perf profile. (Networking
+    was OUT of Phase 5 scope.)
   - VFX & presentation: pressure-field visualization, shrapnel (NS_Shrapnel), scorch/blast decals,
     post-process distortion, audio + camera shake (Phase 6).
   - Showcase & comparison levels: bunker / bridge / wall / modular building / projectile-launch +
@@ -197,7 +207,15 @@ Plugin root: Plugins/RealisticExplosions/
       ExplosionProfileInspectorModel.cpp  -- Phase 4 Step 5: reflection walk + typed get/set + apply
       (Field/BlastFieldNode_Friedlander.cpp -- REMOVED in Phase 4 with the retired Path A.)
       Voxel/{ExplosionVoxelGrid,AcousticFDTDSolver,VoxelizeScene,BlastFDTDDriver,FieldSampling}.cpp
-      Tests/ExplosionMathLibraryTests.cpp -- 75 automation tests
+      GPU/{AcousticGPUParity,AcousticGPUBlastParity,AcousticGPUImpulseParity,AcousticGPUStreamParity}Console.cpp
+                                          -- Phase 5 Theme 3: RDG console harnesses (RX.GPU* parity, PIE-only)
+      Tests/ExplosionMathLibraryTests.cpp -- 85 automation tests
+  Source/RealisticExplosionsGPU/            -- Phase 5 Theme 3: GPU compute-shader FDTD (Runtime; PostConfigInit)
+    RealisticExplosionsGPU.Build.cs         -- deps: Core, RenderCore, RHI, Projects (no UObjects)
+    Public/AcousticGPUSolver.h (+ Private/.cpp) -- plain-C++ API: DispatchBlastFull + the streaming
+                                          FAcousticGPUJob (BeginBlastJob/AdvanceBlastJob/PollBlastJob); 6 global shaders
+    Private/RealisticExplosionsGPU.cpp      -- StartupModule maps /Plugin/RealisticExplosions -> Shaders/
+    (Shaders/Private/AcousticFDTD.usf       -- the 6 compute kernels; under the plugin Shaders/ dir)
   Source/RealisticExplosionsEditor/         -- Phase 4 Step 7: EDITOR-ONLY module (Editor type; never cooked)
     RealisticExplosionsEditor.Build.cs      -- deps: UnrealEd, PropertyEditor, Slate/SlateCore + runtime module
     Public/RealisticExplosionsEditor.h      -- module interface (IModuleInterface)
@@ -393,10 +411,13 @@ Key scaling variable used by almost every formula:
   Per distance:  Z = R/W^(1/3) -> Pso(Z), T+(Z,W), b(Z), Ta(R,Pso)
   Shock front:   R(t+dt) = R(t) + Us(Pso(Z(R))) * dt           (decelerating front)
   Wave at body:  tau = SimTime - Ta;  P_signed = Friedlander(positive) then Cubic/Teich(negative)
-  Rigid body:    at Ta -> outward AddImpulse(i+(Z)*VelocityGain*ShapeF); at Ta+T+ -> inward AddImpulse
-                 (0.4*i+(Z)*VelocityGain*ShapeF, the "implosion") -- two one-shot, frame-rate-independent
-                 kicks (Path B; see 3.2b). ShapeF = GetChargeShapeFactor(Geometry, Dir) (3.1 R).
-  GC fragment:   at SimTime >= Ta -> Crumble + radial impulse, Strength = i+(Z) * VelocityGain
+  Rigid body:    at Ta -> outward AddImpulse(VelocityGain*(i+(Z) + i_drag(Z))*ShapeF) -- UFC diffraction
+                 (linear) + drag (quadratic) total impulse (3.2c; in-grid bodies reuse this magnitude x a
+                 voxel shielding factor); at Ta+T+ -> inward
+                 AddImpulse(0.4*i+(Z)*VelocityGain*ShapeF, the "implosion"). Frame-rate-independent kicks
+                 (Path B; see 3.2b). ShapeF = GetChargeShapeFactor(Geometry, Dir) (3.1 R).
+  GC fragment:   at SimTime >= Ta -> Crumble + radial impulse, Strength = i+(Z) * VelocityGain (diffraction
+                 only for now; drag term is a noted follow-up for GC chunks)
   Fireball/dust: Rf(W) sizes the fireball; Intensity = clamp(Pso_front / P0, 0..1) drives VFX
 
 --------------------------------------------------------------------------------
@@ -417,6 +438,46 @@ incident i+ (it would re-create the suck-in artefact), so we use a fixed fractio
 a Z-dependent incident-basis i-. Bodies INSIDE the voxel grid are skipped here and driven by the
 geometry-aware acoustic field instead. Used: ComputeRadialImpulseStrength (i+) +
 ComputeRadialSuctionImpulseStrength (0.4*i+); DispatchDirectImpulseToOverlaps (per-body 2-stage gate).
+
+--------------------------------------------------------------------------------
+3.2c UFC total object loading: diffraction + drag (throw-model unification, Phase 5)
+--------------------------------------------------------------------------------
+WHY: two throw paths drove bodies depending on location -- Path B (analytical, OUTSIDE the voxel grid)
+used the PRESSURE IMPULSE i+ = integral p dt (LINEAR in peak overpressure Pso), while the IN-GRID acoustic
+field used the MOMENTUM FLUX integral (p*v)/c dt (QUADRATIC, since the FDTD particle velocity v ~ p). A
+linear and a quadratic curve can be calibrated to AGREE AT ONE CHARGE but diverge as mass changes: at
+50 kg both matched, at 500 kg the in-grid bodies flew far harder than out-of-grid ones (a boundary jump).
+
+FIX (UFC 3-340-02 / Baker total object loading + ANALYTICAL-MAGNITUDE in-grid). The throw MAGNITUDE is the
+SAME calibrated analytical impulse everywhere, so it scales with charge identically in and out of the grid:
+  M_analytical(R) = VelocityGain * (i_diff + i_drag)
+    i_diff = integral p+ dt              (positive-phase PRESSURE impulse; diffraction; LINEAR in Pso)  -- ML::PositiveImpulse
+    i_drag = integral p^2/(rho0*c0^2) dt (DYNAMIC-PRESSURE / drag loading; QUADRATIC in Pso)            -- ML::DynamicPressureImpulse
+  - OUT-OF-GRID (Path B):  throw = M_analytical * ShapeF * radial_dir.
+  - IN-GRID (voxel):       throw = M_analytical * shield * dir, where the voxel field supplies ONLY geometry:
+       g      = J_voxel(cell) / maxImp(R)   (the per-cell impulse normalized by the per-radius free-field
+                                             envelope maxImp, interpolated at the body's EXACT radius to cancel
+                                             the half-cell shell-max bias)
+       dir    = g's direction (DIFFRACTED -- bent around corners / through doorways)
+       shield = clamp(|g|, 0, 1)            (1 in the open, < 1 behind walls)
+    NO ShapeF on the in-grid magnitude: the voxel field's directional soft source already carries the
+    charge-shape lobe (side cells -> larger |J_voxel| -> higher shield), so ShapeF would double-count it.
+
+WHY the magnitude is analytical, not the voxel field's own: the voxel field is LINEAR -- it spreads ~1/R from
+a fixed near-field seed, so its impulse (especially the quadratic drag) grows with charge FASTER than the
+empirical/analytical model. No constant gain reconciles two different growth CURVES (an earlier per-path-gain
+attempt still diverged: calibrated at 50 kg, in-grid bodies flew far harder at 150 kg). Driving the magnitude
+from the analytical model + using the voxel field for geometry ONLY makes in-grid == out-of-grid at EVERY
+charge BY CONSTRUCTION (an open body has g ~ radial unit, shield ~ 1), while keeping the field's geometry-aware
+shielding + diffraction.
+
+THROW KNOB: VelocityGain is the SINGLE throw gain (in + out). AcousticForceGain is DEPRECATED-FOR-THROW -- it
+cancels in the normalization g = J_voxel/maxImp, so it no longer affects the throw (the voxel impulse field
+still exists purely to supply that geometry factor; overpressure DAMAGE uses the peak-pressure field, not this
+gain). Used: AcousticSolverComponent::ApplyFieldImpulses (analytical magnitude + radial-max geometry factor);
+UExplosionSolverComponent::ComputeRadialImpulseStrength (i+) reused for the magnitude. Sources: UFC 3-340-02;
+Baker, Explosions in Air (1973). Tests: DynamicPressureImpulse_Quadratic (drag ~ Pso^2 vs diffraction ~ Pso);
+FDTD_FieldImpulseOutward stays green (the solver impulse-gain defaults reproduce the legacy field bit-for-bit).
 
 --------------------------------------------------------------------------------
 3.3 Voxel acoustic hybrid (Phase 3) -- equations, schemes, and sources
@@ -472,14 +533,22 @@ curves cannot. Files: Voxel/AcousticFDTDSolver, VoxelizeScene, BlastFDTDDriver, 
      wave kinematics," Shock Waves (2022) / arXiv:2110.09488 (https://arxiv.org/pdf/2110.09488).
      Used: AddSoftSource, AdvanceBlast.
 
-(S6) GEOMETRY-AWARE FORCE (Step 7). Net pressure force on a small body:
-       F = -integral(grad p) dV = -grad p * V_eff      (divergence theorem)
-     Sampled as -grad p (central differences) * AcousticForceGain. Direction follows the diffracted
-     wave -> shielded behind walls, amplified in corners. Sources: divergence theorem / pressure-
-     gradient force (arXiv:1407.7562, https://arxiv.org/pdf/1407.7562); barrier shielding / diffraction
-     Isaac, Rigby et al. (2022) "Blast wave interaction with structures -- an overview," Int. J. Prot.
-     Struct. (https://journals.sagepub.com/doi/pdf/10.1177/20414196221118595); loading = overpressure
-     x area, UFC 3-340-02. Used: FieldSampling::SampleFieldForce; UExplosionAcousticSolverComponent.
+(S6) GEOMETRY-AWARE THROW -- analytical magnitude x voxel geometry (Step 7; evolved through Phase 2D + 5).
+     The in-grid body throw is NOT a per-tick force: a per-cell IMPULSE field is integrated over the whole
+     blast (frame-rate-independent) and applied ONCE at blast end (ApplyFieldImpulses). TWO retired models:
+     (a) F = -grad p * gain per tick -- integral(-grad p) dt -> ~0 once a linear pulse passes (AD-8/AD-20
+     class); (b) the voxel impulse's MAGNITUDE directly -- the LINEAR field's magnitude scales wrong with
+     charge (in-grid over-threw at high charge; AD-34 / 3.2c). NOW the voxel impulse field
+       J(c) += DragScale*(p*v) + DiffScale*max(p,0)*v_hat   (both along v -> one scalar*v; ~0 behind walls,
+                                                             directed along the diffracted wave)
+     supplies ONLY geometry: ApplyFieldImpulses normalizes it by the per-radius free-field envelope ->
+     g = J_voxel/maxImp(R), then throw = M_analytical(R) * |g|(clamped, the SHIELDING) along g (the DIFFRACTED
+     direction). So magnitude scales correctly with charge (analytical, 3.2c) AND bends/attenuates with
+     geometry (voxel). The voxel field's own gain cancels in the normalization. Sources: UFC 3-340-02
+     (diffraction + drag object loading); Baker (1973); barrier shielding Isaac/Rigby et al. (2022)
+     (https://journals.sagepub.com/doi/pdf/10.1177/20414196221118595). Used: AdvanceBlast impulse loop + GPU
+     MainImpulseAccumCS (the geometry field); AcousticSolverComponent::ApplyFieldImpulses (analytical
+     magnitude x normalized voxel geometry, with a radial-max free-field envelope).
 
 (S7) GEOMETRY-AWARE DAMAGE (Step 7b). Per-actor PEAK local |p| over the blast -> overpressure-injury
      fraction = clamp((p - 35 kPa)/(300 kPa - 35 kPa), 0, 1), applied at blast end. A shielded actor
@@ -532,14 +601,73 @@ DIRECTIONAL SOURCE (Theme 1 Step 2). The injected soft source is an ELLIPSOIDAL 
 MULTI-SOURCE SUPERPOSITION (Theme 2 Step 5a). AdvanceBlast takes TArrayView<FBlastSource> {cell, mass,
   geometry, shape}; each step it injects EVERY source's Friedlander amplitude into the one grid. Because the
   soft source is additive and the solver linear, the fields SUPERPOSE -- a probe equidistant between two
-  equal sources reads ~2x one alone (test). The whole-grid momentum-flux impulse integral + the probe stay
-  grid-level (source-agnostic).
+  equal sources reads ~2x one alone (test). The whole-grid UFC impulse integral (diffraction+drag, 3.2c)
+  + the probe stay grid-level (source-agnostic).
 
 NONLINEAR STIFFNESS (Theme 2 Step 6, opt-in). StepPressure's coefficient becomes per-cell:
   p[c] -= (rho c0^2 dt/dx) * (1 + S*clamp(p[c]/P0, -C, C)) * div v,  P0 = 101325 Pa, S = NonlinearStrength,
   C = NonlinearClamp. The factor is the adiabatic stiffness (c^2 = gamma P/rho with P = P0 + overpressure);
   the clamp bounds the local sound speed so the CFL limit (fixed for c0) is not exceeded. The amplification
   is modest + non-monotonic (AD-33).
+
+--------------------------------------------------------------------------------
+3.5 GPU compute-shader acoustic solver (Phase 5 Theme 3, Steps 7a-7f)
+--------------------------------------------------------------------------------
+WHY: the CPU FDTD worker is real-time at ~40^3/dx=25cm but the cell count grows as 1/dx^3, so finer grids
+/ bigger extents (more scene geometry in-grid) need the GPU. The SAME leapfrog math is ported to compute
+shaders; the CPU solver stays the DEFAULT and the headless parity ORACLE (GPU is opt-in + inert under
+-nullrhi). Approach: compute-shader RHI (not Niagara), proof-first + incremental.
+
+MODULE: a SEPARATE runtime module RealisticExplosionsGPU (LoadingPhase PostConfigInit -- global shaders
+must register before the gameplay module loads; IMPLEMENT_GLOBAL_SHADER asserts otherwise). Plain C++ API
+(no UObjects) in AcousticGPUSolver.h so the gameplay module can call it without RenderCore. Shaders in
+Shaders/Private/AcousticFDTD.usf (6 branch-free, Solid-gated kernels: velocity, pressure[+nonlinear],
+ellipsoid source inject, Mur ABC X/Y/Z, impulse-accumulate, peak+probe) -- one per-step sequence shared
+(AddFDTDStep) by the one-graph and streaming paths. Coefficients are computed CPU-side and passed in, so
+the GPU never re-derives dt -> exact coefficient parity with the CPU solver.
+
+PARITY (proven, GPU-vs-CPU): 7b linear core ~3e-7; 7c full blast (source+Mur+nonlinear) linear-tight +
+nonlinear-short (float-vs-double sensitivity documented); 7d-1 the throw IMPULSE field + probe ~2e-7;
+7d-2 the streaming job vs the one-graph dispatch BIT-EXACT. RDG console harnesses (RX.GPUParity /
+GPUBlastParity / GPUImpulseParity / GPUStreamParity) run in PIE (need a real RHI; not headless tests).
+
+STREAMING (7d-2): a full 0.5 s blast is ~6000 steps -> one dispatch would hitch. FAcousticGPUJob holds
+PERSISTENT cross-frame pooled buffers (ConvertToExternalBuffer/RegisterExternalBuffer) advanced K steps
+per frame (AdvanceBlastJob), with non-blocking FRHIGPUBufferReadback polled across frames (PollBlastJob,
+no BlockUntilGPUIdle). Resolves once -> caches the final pressure snapshot, the per-cell PEAK field, the
+impulse field, and the probe history under a lock.
+
+INTEGRATION (7d-3): bUseGPUAcousticSolver (Project Settings -> Real Explosion -> Performance, default OFF).
+An IAcousticFieldRunner interface abstracts the field backend; the CPU FAcousticFDTDWorker (thread) and a
+new FAcousticGPURunner (no thread; pumps Advance+Poll each tick, fast-to-completion) both implement it, so
+the component's throw/damage/probe consumers are backend-agnostic. The GPU runner serves the PEAK field for
+damage + a STATIC peak reach-map slice (resolved once; the CPU path still animates). A shared PrepareBlast
+Source helper derives the source identically for the CPU worker and the GPU runner (one prep, no drift).
+The GPU impulse kernel produces the same geometry field the CPU does (used normalized for the throw, 3.2c/S6).
+Verified: editor-closed build, headless 85/85 (CPU untouched, GPU inert), PIE A/B parity (probe bit-identical
+CPU vs GPU). Sources: Webb & Bilbao (2011) IEEE ICASSP (~80x FDTD on GPU); Savioja (2010) DAFx-10.
+
+SCALE-UP + PERF + LOD (7e). When bUseGPUAcousticSolver is on the grid uses a SEPARATE, much larger budget +
+ceiling (GPUVoxelCellBudget ~2M, GPUMaxVoxelCellsCeiling 32M) instead of the CPU MaxVoxelCells/Ceiling, so it
+can run a far finer grid the CPU couldn't step in real time (LOD still scales it by view distance + the
+concurrent-grid cap; CPU path unchanged). GPUChunkSteps (default 2048) tunes the steps dispatched per frame
+(snappier vs heavier per-frame graph). FAcousticGPURunner times end-to-end resolve and reports avg ms/step
+via FetchAvgStepMs -> the Step-6 perf monitor's Voxel-ms + a "N steps resolved in T ms over F frames" log
+(HONEST: this is RESOLVE latency incl. streaming/readback, NOT pure GPU compute -- a true GPU-timestamp
+profile is a follow-up). PIE-measured: a 40^3 grid resolves in ~5 frames, ~0.15 ms/step amortized, no
+game-thread hitch. NOTE: the budget is a CAP, not a target -- the resolution is set by the component
+CellSize_cm/GridExtent_m, so to use a finer grid you lower CellSize_cm.
+
+VOXELIZATION SPEEDUP (7f). Pushing a finer CellSize surfaced the next cost: VoxelizeSceneIntoMask did ONE
+collision overlap query PER CELL over the WHOLE grid on the GAME THREAD (~50 ms at 64k cells -> ~1 s at 1M).
+Fix: a cell can only be SOLID inside an in-grid collider's bounds, so ONE broadphase OverlapMulti gathers the
+in-grid colliders and the per-cell test runs ONLY over each collider's (padded) cell-AABB; the mostly-air
+rest is never tested -> IDENTICAL mask, queries proportional to near-geometry cells. PIE-measured: a clean
+64k-cell grid dropped from ~47 ms to ~6 ms (~7x). HONEST LIMIT: the win scales with the AIR fraction -- a
+scene cluttered with scattered colliders (e.g. post-fracture debris filling the grid) degrades toward the old
+cost (~50 ms), which is the floor, never worse. REMAINING (Theme 3 follow-ups): test candidate cells against
+ONLY the gathered components (helps the cluttered case), and/or async-worker / GPU voxelization for extreme
+grids; a true GPU-timestamp perf profile.
 
 # 4. ARCHITECTURAL DECISIONS (and why)
 
@@ -808,6 +936,47 @@ AD-33 NONLINEAR SHOCK-ON-SHOCK AS AN OPT-IN, CLAMPED STIFFNESS TERM (Phase 5 Ste
       (shock-capturing on a finer grid is PARKED). Refs: Burgers / Westervelt; UFC 3-340-02 (Mach stem).
       Test FDTD_NonlinearAmplification.
 
+AD-34 ONE THROW MODEL ACROSS THE GRID BOUNDARY: ANALYTICAL MAGNITUDE x VOXEL GEOMETRY (Phase 5).
+      The analytical Path B (out-of-grid) threw by the PRESSURE IMPULSE i+ (LINEAR in Pso); the in-grid
+      acoustic field threw by the voxel MOMENTUM FLUX (QUADRATIC, v~p). These scale differently with charge,
+      so calibrating at one charge left a boundary jump at another (50 vs 500 kg). Two fixes were tried and
+      retired: (1) add drag to BOTH paths so both are linear+quadratic, with one gain PER PATH -- still
+      mismatched, because the LINEAR voxel field's amplitude spreads ~1/R from a fixed near-field seed and so
+      grows FASTER with charge than the empirical model; no constant gain reconciles two different growth
+      CURVES (diverged at 150 kg). FINAL DECISION: the in-grid throw takes its MAGNITUDE from the calibrated
+      ANALYTICAL model (M = VelocityGain*(i_diff + i_drag), identical to Path B) and uses the voxel field ONLY
+      for GEOMETRY -- the diffracted direction + a 0..1 SHIELDING factor (J_voxel normalized by the per-radius
+      free-field envelope, interpolated to cancel the shell-max bias). in-grid == out-of-grid at EVERY charge
+      BY CONSTRUCTION (an open body -> shield ~ 1), with the field still supplying shielding + diffraction.
+      VelocityGain is the SINGLE throw knob; AcousticForceGain is deprecated-for-throw (cancels in the
+      normalization). NO ShapeF on the in-grid magnitude -- the voxel directional source already carries the
+      charge-shape lobe, so ShapeF would double-count it. i_drag = int p^2/(rho0 c0^2) dt (= the voxel
+      momentum flux in free air; dynamic-pressure / blast-wind drag, genuinely quadratic -- physically
+      complete, not a fudge). See 3.2c / S6. Refs: UFC 3-340-02; Baker (1973). Tests:
+      DynamicPressureImpulse_Quadratic; FDTD_FieldImpulseOutward (green -- legacy field reproduced bit-for-bit).
+
+AD-35 GPU ACOUSTIC SOLVER AS A SEPARATE, OPT-IN, PARITY-VALIDATED BACKEND (Phase 5 Theme 3).
+      The voxel FDTD is the cost bottleneck for finer grids. DECISION: port it to compute shaders in a
+      SEPARATE RealisticExplosionsGPU module (PostConfigInit so global shaders register; no UObjects) rather
+      than Niagara, and keep the CPU solver the DEFAULT + the headless parity ORACLE. The GPU path is opt-in
+      (bUseGPUAcousticSolver), inert under -nullrhi, and reached through an IAcousticFieldRunner interface so
+      the throw/damage/probe consumers are backend-agnostic. Coefficients are passed CPU-side (no GPU
+      re-derivation) -> bit-level parity, proven by RDG console harnesses before the gameplay path trusts it
+      (proof-first). A full blast streams across frames on persistent pooled buffers with non-blocking
+      readback (no game-thread hitch). See 3.5. Refs: Webb & Bilbao (2011); Savioja (2010).
+
+AD-36 BOUNDED VOXELIZATION: ONLY TEST CELLS THAT CAN BE SOLID (Phase 5 Step 7f).
+      Once the GPU could step a finer grid, the game-thread VOXELIZATION (one collision overlap PER CELL over
+      the whole grid) became the detonation hitch (~1 s at 1M cells). DECISION (vs. straight to async/GPU
+      voxelization): exploit that a cell can only be SOLID inside an in-grid collider's bounds -- ONE
+      broadphase OverlapMulti gathers the in-grid colliders, then the per-cell test runs ONLY over each
+      collider's padded cell-AABB; the mostly-air rest is never touched. STRICT optimization -- byte-identical
+      mask (air cells were always 0), no accuracy change, on the game thread (no async complexity), ~7x faster
+      on a clean 64k grid. HONEST LIMIT: the speedup scales with the AIR fraction, so a grid cluttered with
+      scattered colliders (post-fracture debris) degrades toward the old full-grid cost (the floor, never
+      worse). Heavier follow-ups (per-component cell test, async-worker, GPU voxelization) are parked behind
+      this low-risk win. See 3.5. Refs: Nooruddin & Turk (2003) solid voxelization.
+
 
 # 5. UNREAL ENGINE TOOLS / FUNCTIONALITIES USED (and where)
 
@@ -896,7 +1065,7 @@ BLUEPRINT / EDITOR
   - UMG widget Blueprints (Step 8): WBP_SandboxHUD (inspector + perf + Detonate + slow-mo) + WBP_InspectorRow
     (a Widget Switcher of typed controls); a Text-property Binding drives each perf label. No C++ UMG and
     no UMG module dep -- the C++ side is just the reflection model + the perf readout (BlueprintCallable).
-  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 75 tests.
+  - Automation Test framework (IMPLEMENT_SIMPLE_AUTOMATION_TEST, EAutomationTestFlags) -- 85 tests.
 
 BUILD / TOOLCHAIN
   - Terminal Build.sh (editor closed) for any structural change (new UCLASS/UPROPERTY/UFUNCTION/

@@ -96,13 +96,16 @@ void AExplosionEpicenter::Detonate()
 	// Phase 4 Step 2 -- single source of truth for the active-blast window: drive BOTH paths from the
 	// epicenter's BlastDuration_s so the analytical dispatch window and the acoustic FDTD can't desync.
 	Solver->MaxBlastDuration_s = BlastDuration_s;
-	Solver->Detonate(Profile, GetActorLocation(), DetectBurstGeometry());
+	const EBlastGeometry BurstGeometry = DetectBurstGeometry();
+	Solver->Detonate(Profile, GetActorLocation(), BurstGeometry);
 
 	// Phase 3 Step 7b -- start the voxel acoustic field WITH the detonation so its geometry-aware
 	// forces + damage are synced to the blast (StartSolverWorker no-ops if the solver is disabled).
 	if (AcousticSolver)
 	{
 		AcousticSolver->BlastDuration_s = BlastDuration_s;
+		// Phase 5 -- hand the burst geometry over so the in-grid analytical throw magnitude matches Path B.
+		AcousticSolver->SetBurstGeometry(BurstGeometry);
 		AcousticSolver->StartSolverWorker(GetActorLocation());
 	}
 }

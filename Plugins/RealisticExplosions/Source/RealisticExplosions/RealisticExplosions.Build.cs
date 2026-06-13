@@ -51,6 +51,9 @@ public class RealisticExplosions : ModuleRules
 				"Engine",
 				"Slate",
 				"SlateCore",
+				// Phase 5 Step 7b: the GPU acoustic FDTD dispatch API (DispatchLeapfrogBlocking). The GPU
+				// module loads at PostConfigInit (before this Default-phase module), so this dep is valid.
+				"RealisticExplosionsGPU",
 				// ... add private dependencies that you statically link with here ...
 			}
 			);

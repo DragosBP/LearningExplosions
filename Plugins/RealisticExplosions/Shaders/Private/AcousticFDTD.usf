@@ -1,0 +1,224 @@
+// Phase 5 Step 7b/7c -- GPU port of the acoustic FDTD leapfrog. Mirrors the CPU FAcousticFDTDSolver
+// EXACTLY so the two can be diffed for parity (RX.GPUParity / RX.GPUBlastParity). Index convention:
+// idx = i + Nx*(j + Ny*k). Vx[idx] is the -X face of cell idx; the +X face is Vx[idx+1]. Domain-edge
+// +faces read 0 (rigid). Solid cells carry no pressure; a face touching ANY solid cell stays 0.
+// One .usf, four entry points; each kernel references only the globals it needs (others are dead-stripped
+// per entry, and each FGlobalShader's FParameters binds exactly that kernel's globals).
+
+#include "/Engine/Public/Platform.ush"
+
+RWStructuredBuffer<float> Pressure;
+RWStructuredBuffer<float> Vx;
+RWStructuredBuffer<float> Vy;
+RWStructuredBuffer<float> Vz;
+StructuredBuffer<float>   PrevPressure;   // 7c Mur ABC -- p^n snapshot (read-only)
+StructuredBuffer<uint>    Solid;
+uint  Nx;
+uint  Ny;
+uint  Nz;
+uint  NumCells;
+uint  b3D;
+float VelCoef;            // dt / (rho * dx)
+float PreCoef;            // rho * c^2 * dt / dx
+// 7c nonlinear (pressure kernel)
+uint  bNonlinear;
+float NonlinearStrength;
+float NonlinearClamp;
+float AmbientPa;
+// 7c soft-source ellipsoid (source kernel)
+int   CellX;
+int   CellY;
+int   CellZ;
+int   SrcRadius;
+float TwoPar2;
+float TwoPerp2;
+float AxisX;
+float AxisY;
+float AxisZ;
+uint  bHasAxis;
+float Amp;
+// 7c Mur ABC (mur kernel)
+float MurK;
+uint  MurAxis;            // 0 = X faces, 1 = Y faces, 2 = Z faces
+
+// ---- StepVelocity: vface -= VelCoef * (p[cell] - p[neighbour-]); solid-touching faces -> 0. ----
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainVelocityCS(uint3 DTid : SV_DispatchThreadID)
+{
+	const uint idx = DTid.x;
+	if (idx >= NumCells) { return; }
+	const uint i = idx % Nx;
+	const uint j = (idx / Nx) % Ny;
+	const uint k = idx / (Nx * Ny);
+	const bool bSolidHere = (Solid[idx] != 0);
+
+	if (i >= 1)
+	{
+		const uint idxXm = idx - 1;
+		Vx[idx] = (bSolidHere || Solid[idxXm] != 0) ? 0.0f
+			: Vx[idx] - VelCoef * (Pressure[idx] - Pressure[idxXm]);
+	}
+	if (j >= 1)
+	{
+		const uint idxYm = idx - Nx;
+		Vy[idx] = (bSolidHere || Solid[idxYm] != 0) ? 0.0f
+			: Vy[idx] - VelCoef * (Pressure[idx] - Pressure[idxYm]);
+	}
+	if (b3D != 0 && k >= 1)
+	{
+		const uint idxZm = idx - Nx * Ny;
+		Vz[idx] = (bSolidHere || Solid[idxZm] != 0) ? 0.0f
+			: Vz[idx] - VelCoef * (Pressure[idx] - Pressure[idxZm]);
+	}
+}
+
+// ---- StepPressure: p -= LocalPre * div(v); solid cells skip. 7c nonlinear: LocalPre = PreCoef*Factor. ----
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainPressureCS(uint3 DTid : SV_DispatchThreadID)
+{
+	const uint idx = DTid.x;
+	if (idx >= NumCells) { return; }
+	if (Solid[idx] != 0) { return; }
+	const uint i = idx % Nx;
+	const uint j = (idx / Nx) % Ny;
+	const uint k = idx / (Nx * Ny);
+
+	const float VxMinus = Vx[idx];
+	const float VxPlus  = (i + 1 < Nx) ? Vx[idx + 1] : 0.0f;
+	float Div = VxPlus - VxMinus;
+
+	const float VyMinus = Vy[idx];
+	const float VyPlus  = (j + 1 < Ny) ? Vy[idx + Nx] : 0.0f;
+	Div += VyPlus - VyMinus;
+
+	if (b3D != 0)
+	{
+		const float VzMinus = Vz[idx];
+		const float VzPlus  = (k + 1 < Nz) ? Vz[idx + Nx * Ny] : 0.0f;
+		Div += VzPlus - VzMinus;
+	}
+
+	float LocalPre = PreCoef;
+	if (bNonlinear != 0)
+	{
+		const float Rel    = Pressure[idx] / AmbientPa;
+		const float Factor = 1.0f + NonlinearStrength * clamp(Rel, -NonlinearClamp, NonlinearClamp);
+		LocalPre = PreCoef * Factor;
+	}
+	Pressure[idx] -= LocalPre * Div;
+}
+
+// ---- Soft-source ellipsoid: Pressure += Amp * exp(-RPar^2/TwoPar2 - RPerp^2/TwoPerp2) over a (2R+1)^3
+//      box around (CellX,Y,Z). One thread per box cell (unique -> no race). Solid / out-of-bounds skip. ----
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainSourceCS(uint3 DTid : SV_DispatchThreadID)
+{
+	const uint Span = (uint)(2 * SrcRadius + 1);
+	const uint t = DTid.x;
+	if (t >= Span * Span * Span) { return; }
+	const int di = (int)(t % Span) - SrcRadius;
+	const int dj = (int)((t / Span) % Span) - SrcRadius;
+	const int dk = (int)(t / (Span * Span)) - SrcRadius;
+	const int i = CellX + di, j = CellY + dj, k = CellZ + dk;
+	if (i < 0 || i >= (int)Nx || j < 0 || j >= (int)Ny || k < 0 || k >= (int)Nz) { return; }
+	const uint idx = (uint)i + Nx * ((uint)j + Ny * (uint)k);
+	if (Solid[idx] != 0) { return; }
+
+	const float fdi = (float)di, fdj = (float)dj, fdk = (float)dk;
+	const float RPar = (bHasAxis != 0) ? (fdi * AxisX + fdj * AxisY + fdk * AxisZ) : 0.0f;
+	const float R2 = fdi * fdi + fdj * fdj + fdk * fdk;
+	const float RPerp2 = max(0.0f, R2 - RPar * RPar);
+	const float W = exp(-(RPar * RPar) / TwoPar2 - RPerp2 / TwoPerp2);
+	Pressure[idx] += Amp * W;
+}
+
+// ---- Mur 1st-order ABC on one axis' two faces: p_bnd = PrevP[interior] + K*(p[interior] - PrevP[bnd]).
+//      Run 3x (X then Y then Z) so RDG barriers reproduce the CPU's sequential per-face loops. ----
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainMurCS(uint3 DTid : SV_DispatchThreadID)
+{
+	const uint idx = DTid.x;
+	if (idx >= NumCells) { return; }
+	const uint i = idx % Nx;
+	const uint j = (idx / Nx) % Ny;
+	const uint k = idx / (Nx * Ny);
+
+	if (MurAxis == 0)
+	{
+		if (Nx < 2) { return; }
+		if (i == 0)            { const uint I1 = idx + 1; Pressure[idx] = PrevPressure[I1] + MurK * (Pressure[I1] - PrevPressure[idx]); }
+		else if (i == Nx - 1)  { const uint In = idx - 1; Pressure[idx] = PrevPressure[In] + MurK * (Pressure[In] - PrevPressure[idx]); }
+	}
+	else if (MurAxis == 1)
+	{
+		if (Ny < 2) { return; }
+		if (j == 0)            { const uint J1 = idx + Nx; Pressure[idx] = PrevPressure[J1] + MurK * (Pressure[J1] - PrevPressure[idx]); }
+		else if (j == Ny - 1)  { const uint Jn = idx - Nx; Pressure[idx] = PrevPressure[Jn] + MurK * (Pressure[Jn] - PrevPressure[idx]); }
+	}
+	else
+	{
+		if (Nz < 2) { return; }
+		if (k == 0)            { const uint K1 = idx + Nx * Ny; Pressure[idx] = PrevPressure[K1] + MurK * (Pressure[K1] - PrevPressure[idx]); }
+		else if (k == Nz - 1)  { const uint Kn = idx - Nx * Ny; Pressure[idx] = PrevPressure[Kn] + MurK * (Pressure[Kn] - PrevPressure[idx]); }
+	}
+}
+
+// ===== Phase 5 Step 7d outputs (run AFTER the pressure step each frame) =====
+
+RWStructuredBuffer<float> ImpulseX;
+RWStructuredBuffer<float> ImpulseY;
+RWStructuredBuffer<float> ImpulseZ;
+RWStructuredBuffer<float> PeakField;
+RWStructuredBuffer<float> ProbeOut;
+float DragScale;    // G_drag * dt / c  (drag / momentum-flux term)
+float DiffScale;    // G_diff * dt      (diffraction / positive-pressure term)
+int   ProbeIdx;     // -1 = no probe
+uint  StepIndex;    // current step (for ProbeOut[StepIndex])
+
+// Phase 5 -- UFC 3-340-02 total object loading per cell = DRAG (momentum-flux p*v, QUADRATIC) +
+// DIFFRACTION (positive-pressure p+, LINEAR), both along the local propagation direction v_hat. Mirrors
+// AdvanceBlast's impulse loop EXACTLY (gains baked into DragScale/DiffScale): both terms are along v, so
+// they collapse to one scalar coefficient times v_centre. Drag uses SIGNED p (does not cancel); diffraction
+// is positive-phase only. v_centre = staggered face velocities averaged to the cell centre (Vx[idx] = -X
+// face; +X = Vx[idx+1]).
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainImpulseAccumCS(uint3 DTid : SV_DispatchThreadID)
+{
+	const uint idx = DTid.x;
+	if (idx >= NumCells) { return; }
+	if (Solid[idx] != 0) { return; }
+	const uint i = idx % Nx;
+	const uint j = (idx / Nx) % Ny;
+	const uint k = idx / (Nx * Ny);
+
+	const float P   = Pressure[idx];
+	const float Vxp = (i + 1 < Nx) ? Vx[idx + 1] : 0.0f;
+	const float Vyp = (j + 1 < Ny) ? Vy[idx + Nx] : 0.0f;
+	const float Vzp = (k + 1 < Nz) ? Vz[idx + Nx * Ny] : 0.0f;
+	const float Vxc = 0.5f * (Vx[idx] + Vxp);
+	const float Vyc = 0.5f * (Vy[idx] + Vyp);
+	const float Vzc = 0.5f * (Vz[idx] + Vzp);
+
+	const float Vmag2 = Vxc * Vxc + Vyc * Vyc + Vzc * Vzc;
+	float Coef = P * DragScale;                                          // drag: signed p, momentum flux
+	if (Vmag2 > 1.0e-20f)
+	{
+		Coef += max(P, 0.0f) * DiffScale / sqrt(Vmag2);                 // diffraction: p+ along v_hat
+	}
+	ImpulseX[idx] += Vxc * Coef;
+	ImpulseY[idx] += Vyc * Coef;
+	ImpulseZ[idx] += Vzc * Coef;
+}
+
+// Per-cell peak |p| (the damage path samples this) + records the probe cell's pressure this step.
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainPeakProbeCS(uint3 DTid : SV_DispatchThreadID)
+{
+	const uint idx = DTid.x;
+	if (idx >= NumCells) { return; }
+	PeakField[idx] = max(PeakField[idx], abs(Pressure[idx]));
+	if (ProbeIdx >= 0 && (int)idx == ProbeIdx)
+	{
+		ProbeOut[StepIndex] = Pressure[idx];
+	}
+}

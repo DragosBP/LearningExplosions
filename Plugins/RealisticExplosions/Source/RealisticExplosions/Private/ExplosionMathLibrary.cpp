@@ -433,6 +433,32 @@ double UExplosionMathLibrary::PositiveImpulse(double Pso, double Tplus, double b
 	return Pso * Tplus * (1.0 / b - (1.0 - FMath::Exp(-b)) / (b * b));
 }
 
+double UExplosionMathLibrary::DynamicPressureImpulse(double Pso, double Tplus, double b)
+{
+	// Drag (momentum-flux) specific impulse i_drag = integral_0^T+ p(t)^2 / (rho0 * c0^2) dt over the
+	// Friedlander positive lobe. In free air the voxel field's integral (p*v)/c dt reduces to exactly this
+	// (v = p/(rho*c) -> p*v/c = p^2/(rho*c^2)), so Path B's analytical drag matches the in-grid voxel drag
+	// with the SAME gain. QUADRATIC in Pso, vs the LINEAR PositiveImpulse -- together they give the full
+	// UFC 3-340-02 object loading. rho0*c0^2 (NOT gamma*P0) is used so the denominator equals the field's
+	// p*v/c exactly (c0=343 is the standard sound speed, ~1.6% off the ideal-gas gamma*P0/rho value).
+	// Simpson's rule over the smooth lobe (high accuracy at modest N).
+	if (b <= 0.0 || Tplus <= 0.0 || Pso == 0.0)
+	{
+		return 0.0;
+	}
+	const double Stiffness = RhoAir_kgm3 * c0_mps * c0_mps;   // rho0 * c0^2 = the field's p*v/c denominator
+	const int32  N = 1000;                                    // even -> Simpson
+	const double h = Tplus / N;
+	double Sum = 0.0;
+	for (int32 i = 0; i <= N; ++i)
+	{
+		const double p = FriedlanderPressure(i * h, Pso, Tplus, b);
+		const double w = (i == 0 || i == N) ? 1.0 : ((i % 2 == 1) ? 4.0 : 2.0);
+		Sum += w * p * p;
+	}
+	return (h / 3.0) * Sum / Stiffness;
+}
+
 double UExplosionMathLibrary::DecayCoefficientFromImpulse(double Pso, double Tplus, double Iplus)
 {
 	// Source: Karlos 2016 Eq. 2 / Rigby 2014 Eq. 6 (same form), solved iteratively for b.

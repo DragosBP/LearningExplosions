@@ -33,8 +33,10 @@ namespace UE::RealisticExplosions::Voxel
 	bool IsWorldPointSolid(const UWorld* World, const FVector& P, ECollisionChannel Channel,
 		float HalfExtent_cm, const FCollisionQueryParams& QueryParams);
 
-	/** Voxelize scene collision into OutSolid via per-cell IsWorldPointSolid. World-dependent.
-	 *  IgnoreActors are excluded from the solid mask (markers/the epicenter must not become walls). */
+	/** Voxelize scene collision into OutSolid. World-dependent. IgnoreActors are excluded from the mask
+	 *  (markers/the epicenter must not become walls). Phase 5 Step 7f -- BOUNDED: ONE broadphase query gathers
+	 *  the in-grid colliders, then the per-cell IsWorldPointSolid test runs ONLY over each collider's cell-AABB
+	 *  (mostly-air cells are never tested) -> identical mask, far fewer queries than a full-grid walk. */
 	void VoxelizeSceneIntoMask(const UWorld* World, const FExplosionVoxelGrid& Grid,
 		TArray<uint8>& OutSolid, ECollisionChannel Channel, const TArray<AActor*>& IgnoreActors);
 }
