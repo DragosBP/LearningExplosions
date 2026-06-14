@@ -63,10 +63,8 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	AcousticSibling = GetOwner() ? GetOwner()->FindComponentByClass<UExplosionAcousticSolverComponent>() : nullptr;
 	// cache the Lab subsystem so Path B can also defer bodies inside a SHARED cluster grid.
 	CachedLab = UExplosionLabSubsystem::Get(this);
-	if (InGeometry == EBlastGeometry::Surface)
-	{
-		EffectiveCharge_kgTNT = UExplosionMathLibrary::GroundReflectedMass(EffectiveCharge_kgTNT, true);
-	}
+	// Surface bursts use the REAL charge mass with dedicated Kingery-Bulmash HEMISPHERICAL curves (threaded
+	// via BurstGeometry into PeakOverpressure / PositiveDuration / TimeOfArrival), NOT a 1.8x equivalent mass.
 
 	// bind OnChaosBreakEvent on any nearby Geometry Collections so their break events
 	// fire HandleGCBreakEvent. Idempotent: skips any GC we've already bound to.
@@ -193,7 +191,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 		if (ActiveProfile->BaseBlastDamage > 0.0)
 		{
 			InjuryR_m = ComputeOverpressureInjuryRadius_m(
-				EffectiveCharge_kgTNT, UE::RealisticExplosions::BlastInjury::Pso_InjuryThreshold_Pa);
+				EffectiveCharge_kgTNT, UE::RealisticExplosions::BlastInjury::Pso_InjuryThreshold_Pa, BurstGeometry);
 			if (UWorld* DamageWorld = GetWorld())
 			{
 				TSubclassOf<UDamageType> BlastDT = ActiveProfile->BlastDamageType;
@@ -245,7 +243,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 					const double  Frac  = ComputeOverpressureDamageFraction(
 						R_m, EffectiveCharge_kgTNT,
 						UE::RealisticExplosions::BlastInjury::Pso_InjuryThreshold_Pa,
-						UE::RealisticExplosions::BlastInjury::Pso_Lethal_Pa);
+						UE::RealisticExplosions::BlastInjury::Pso_Lethal_Pa, BurstGeometry);
 					const double  DirFrac = UExplosionMathLibrary::DirectionalDamageFraction(
 						Frac, ActiveProfile->Geometry, Delta.GetSafeNormal());
 					if (DirFrac > 0.0)
@@ -288,7 +286,7 @@ void UExplosionSolverComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	// Drive the held shell's User params from the integrated radius + overpressure ratio.
 	{
 		const double Z_front   = UExplosionMathLibrary::ScaledDistance(ShockFrontRadius_m, EffectiveCharge_kgTNT);
-		const double Pso_front = UExplosionMathLibrary::PeakOverpressure(Z_front);
+		const double Pso_front = UExplosionMathLibrary::PeakOverpressure(Z_front, BurstGeometry);
 		ShockFrontRadius_m += UExplosionMathLibrary::ShockVelocity(Pso_front) * DeltaTime;
 		const double Intensity = FMath::Clamp(Pso_front / UE::RealisticExplosions::Atmosphere::P0_Pa, 0.0, 1.0);
 
@@ -421,8 +419,9 @@ double UExplosionSolverComponent::ComputePathBImpulseMagnitude(
 {
 	// the local peak overpressure sets the push magnitude, so near bodies get
 	// driven far harder than far ones. Kinney-Graham Pso(Z), Z = Hopkinson-Cranz scaled distance.
-	// Retained as a tested building block; the LIVE Path B now uses ComputePathBWaveformPressure
-	//, which adds the positive-then-suction temporal Friedlander signature.
+	// Retained as a tested building block (the spatial-only milestone). The LIVE Path B uses the two-impulse
+	// model: ComputeRadialPushImpulseStrength outward at arrival, then the capped ComputeRadialSuction-
+	// ImpulseStrength inward after T+. (ComputePathBWaveformPressure is the signed waveform, used by tests.)
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
 	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 	return Pso * VelocityGain * TimeFalloff;
@@ -441,15 +440,15 @@ double UExplosionSolverComponent::ComputePathBWaveformPressure(
 	}
 
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
-	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
-	const double Ta  = UExplosionMathLibrary::ArrivalTime(Distance_m, Pso);
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z, Geometry);
+	const double Ta  = UExplosionMathLibrary::TimeOfArrival(Distance_m, ChargeMass_kgTNT, Geometry);
 	const double Tau = TimeSinceDetonation_s - Ta;   // time since the front reached this body
 	if (Tau < 0.0)
 	{
 		return 0.0;   // wave has not arrived here yet
 	}
 
-	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
+	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT, Geometry);
 
 	if (Model == EBlastNegativePhaseModel::ExtendedFriedlanderTeich)
 	{
@@ -477,76 +476,105 @@ double UExplosionSolverComponent::ComputePathBWaveformPressure(
 double UExplosionSolverComponent::ComputeRadialImpulseStrength(
 	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain)
 {
-	// launch impulse for crumbled GC chunks = the analytical positive specific
-	// impulse i+(Z) (integral of the Friedlander positive lobe) times VelocityGain, which lumps the
-	// exposed-area / coupling factor (calibrated in ). Incident wave (well-conditioned).
-	//
-	// POSITIVE impulse ONLY (deliberate): the negative-phase suction on an already-separating fragment
-	// is second-order, and our only empirical i- (Rigby) is reflected-hemispherical basis -- subtracting
-	// it from the incident i+ overcounts (~3x at Z=1) and would zero the launch. A proper incident-basis
-	// net (e.g. integrating the Teich negative tail) is a future refinement.
+	// Diffraction (positive-phase) specific impulse i+(Z) (integral of the Friedlander positive lobe) times
+	// VelocityGain, which lumps the exposed-area / coupling factor. Incident wave (well-conditioned). This is
+	// the LINEAR part of the outward loading; ComputeRadialPushImpulseStrength adds the quadratic drag term to
+	// form the full push, and the live throw applies push minus the capped incident suction.
 	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
 	{
 		return 0.0;
 	}
 	const double Z     = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
-	const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z);
-	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT);
+	const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z, Geometry);
+	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT, Geometry);
 	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
 	const double iPlus = UExplosionMathLibrary::PositiveImpulse(Pso, Tplus, b);
-	// Impulse-momentum model: the launched chunk reaches v = J/m, with blast impulse
-	// J = i+(Z) * effective loaded area; VelocityGain plays the role of that area (x a fixed unit
-	// constant). Sources: impulse-momentum theorem; Tyas/Rigby et al. (2019) Experimental Mechanics
-	// (object velocity proportional to imparted specific impulse; i = v*rho*t -> v = i*A/m);
-	// UFC 3-340-02 (object/fragment velocities from blast impulse).
+	// Impulse-momentum model: a body reaches dv = J/m, with blast impulse J = specific-impulse * effective
+	// loaded area; VelocityGain plays the role of that area (x a fixed unit constant). Sources: impulse-momentum
+	// theorem; Tyas/Rigby et al. (2019) Experimental Mechanics; UFC 3-340-02.
 	return iPlus * VelocityGain;
+}
+
+double UExplosionSolverComponent::ComputeRadialPushImpulseStrength(
+	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain)
+{
+	// UFC 3-340-02 total outward object loading = diffraction i+(Z) (LINEAR) + drag i_drag(Z) (dynamic
+	// pressure, QUADRATIC), both times VelocityGain. Shared by the Path B outward kick, the GC chunk launch,
+	// and the suction cap, so the throw scales identically in/out of the voxel grid and at every charge.
+	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
+	{
+		return 0.0;
+	}
+	const double Z     = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
+	const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z, Geometry);
+	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT, Geometry);
+	const double b     = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
+	const double iPlus = UExplosionMathLibrary::PositiveImpulse(Pso, Tplus, b);
+	const double iDrag = UExplosionMathLibrary::DynamicPressureImpulse(Pso, Tplus, b);
+	return (iPlus + iDrag) * VelocityGain;
 }
 
 FVector UExplosionSolverComponent::ComputeDirectionalChunkLaunchVelocity(
 	const FVector& ChunkWorldPos, const FVector& DetonationLocation, double ChargeMass_kgTNT,
 	EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg, const FChargeGeometry& ChargeShape)
 {
-	// per-chunk directional launch (cm/s). Same impulse-momentum magnitude as the old
-	// whole-GC AddRadialImpulse (i+(Z)*VelocityGain / mass) but along THIS chunk's own radial direction
-	// and scaled by the energy-conserving charge-shape factor (broadside > end-on for a rod; sphere -> 1).
+	// per-chunk directional launch (cm/s) along THIS chunk's own radial direction, scaled by the
+	// energy-conserving charge-shape factor (broadside > end-on for a rod; sphere -> 1). The magnitude is the
+	// NET impulse/mass: the drag-inclusive outward push minus the capped incident suction, so a chunk feels
+	// the negative phase yet always launches outward (net >= 0.5*push by the suction cap).
 	const FVector Delta = ChunkWorldPos - DetonationLocation;
 	const FVector Dir   = Delta.GetSafeNormal();
 	if (Dir.IsNearlyZero() || ChunkMass_kg <= 0.0)
 	{
 		return FVector::ZeroVector;
 	}
-	const double R_m      = Delta.Size() * 0.01;
-	const double Strength = ComputeRadialImpulseStrength(R_m, ChargeMass_kgTNT, Geometry, VelocityGain);
-	const double ShapeF   = UExplosionMathLibrary::GetChargeShapeFactor(ChargeShape, Dir);
-	return Dir * (Strength * ShapeF / ChunkMass_kg);
+	const double R_m     = Delta.Size() * 0.01;
+	const double Push    = ComputeRadialPushImpulseStrength(R_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+	const double Suction = ComputeRadialSuctionImpulseStrength(R_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+	const double Net     = Push - Suction;   // Suction is capped at 0.5*Push, so Net is in [0.5*Push, Push]
+	const double ShapeF  = UExplosionMathLibrary::GetChargeShapeFactor(ChargeShape, Dir);
+	return Dir * (Net * ShapeF / ChunkMass_kg);
 }
 
 double UExplosionSolverComponent::ComputeRadialSuctionImpulseStrength(
 	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain)
 {
-	// fix -- the INWARD ("implosion") impulse for Path B, applied once the positive phase
-	// ends. We DELIBERATELY do NOT use the raw Rigby NegativeImpulse: it is reflected-hemispherical
-	// basis and at Z=1 gives i- ~ 8x the incident i+, which would suck the body in hard (the very bug
-	// we are fixing). Instead we take a fixed fraction of the (incident-basis) outward impulse -- the
-	// negative specific impulse is empirically a fraction of the positive in the near-to-mid field
-	// (~0.2-0.5; Rigby 2014) -- which keeps i- < i+ (net throw outward) on a consistent basis. A
-	// proper Z-dependent incident-basis i- is a later refinement (see plan parked items).
-	constexpr double SuctionImpulseFraction = 0.4;
-	return SuctionImpulseFraction
-		* ComputeRadialImpulseStrength(Distance_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+	// INWARD ("implosion") impulse, applied after the positive phase (Path B) and subtracted from the chunk
+	// launch (Path A2). The physical INCIDENT negative-phase specific impulse i-(Z) -- the closed-form integral
+	// of the Extended Friedlander suction tail (IncidentNegativeImpulse) -- times VelocityGain, on the SAME
+	// incident basis as the push. The raw Rigby NegativeImpulse is reflected-hemispherical (~2.5-3x the
+	// incident i+ near the charge -> the suck-in bug) and is deliberately NOT used. i-/i+ rises with Z and
+	// exceeds 1 past Z ~ 1.8, so we CAP it at half the outward push: the net throw is always >= 50% outward
+	// and never reverses (0.5 = top of the empirical near-field i-/i+ ~ 0.2-0.5 band; also bounds the Teich
+	// large-Z tail over-estimate).
+	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
+	{
+		return 0.0;
+	}
+	const double Z      = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
+	const double Pso    = UExplosionMathLibrary::PeakOverpressure(Z, Geometry);
+	const double Tplus  = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT, Geometry);
+	const double iMinus = UExplosionMathLibrary::IncidentNegativeImpulse(Pso, Tplus, Z) * VelocityGain;
+
+	constexpr double MaxSuctionFractionOfPush = 0.5;
+	const double Cap = MaxSuctionFractionOfPush
+		* ComputeRadialPushImpulseStrength(Distance_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+	return FMath::Min(iMinus, Cap);
 }
 
 double UExplosionSolverComponent::ComputeChunkLaunchSpeed(
 	double Distance_m, double ChargeMass_kgTNT, EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg)
 {
-	// impulse-momentum launch speed v = J / m. Matches the dv the engine applies
-	// via AddRadialImpulse(bVelChange=false), which is mass-scaled. See ComputeRadialImpulseStrength
-	// for the model + sources.
+	// impulse-momentum NET launch speed v = (push - capped suction) / m (sphere reference, no shape factor) --
+	// the dv a chunk actually receives via ApplyLinearVelocity. See ComputeRadialPushImpulseStrength /
+	// ComputeRadialSuctionImpulseStrength for the model + sources.
 	if (ChunkMass_kg <= 0.0)
 	{
 		return 0.0;
 	}
-	return ComputeRadialImpulseStrength(Distance_m, ChargeMass_kgTNT, Geometry, VelocityGain) / ChunkMass_kg;
+	const double Push    = ComputeRadialPushImpulseStrength(Distance_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+	const double Suction = ComputeRadialSuctionImpulseStrength(Distance_m, ChargeMass_kgTNT, Geometry, VelocityGain);
+	return (Push - Suction) / ChunkMass_kg;
 }
 
 double UExplosionSolverComponent::ComputeThermalInnerRadius_m(double ChargeMass_kgTNT)
@@ -596,24 +624,25 @@ double UExplosionSolverComponent::ComputeOverpressureDamageFractionFromPressure(
 }
 
 double UExplosionSolverComponent::ComputeOverpressureDamageFraction(
-	double Distance_m, double ChargeMass_kgTNT, double PsoThreshold_Pa, double PsoLethal_Pa)
+	double Distance_m, double ChargeMass_kgTNT, double PsoThreshold_Pa, double PsoLethal_Pa, EBlastGeometry Geometry)
 {
-	// Free-field analytical: the local Kinney-Graham Pso(Z) fed into the shared pressure->fraction ramp.
+	// Free-field analytical: the local geometry-aware Pso(Z) (free-air Kinney-Graham / surface KB) fed into the
+	// shared pressure->fraction ramp.
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
-	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z, Geometry);
 	return ComputeOverpressureDamageFractionFromPressure(Pso, PsoThreshold_Pa, PsoLethal_Pa);
 }
 
-double UExplosionSolverComponent::ComputeOverpressureInjuryRadius_m(double ChargeMass_kgTNT, double PsoThreshold_Pa)
+double UExplosionSolverComponent::ComputeOverpressureInjuryRadius_m(double ChargeMass_kgTNT, double PsoThreshold_Pa, EBlastGeometry Geometry)
 {
 	// Largest R where Pso(Z(R)) >= threshold. Pso is monotone decreasing in R, so bisect the crossover.
 	if (ChargeMass_kgTNT <= 0.0 || PsoThreshold_Pa <= 0.0)
 	{
 		return 0.0;
 	}
-	auto PsoAtR = [ChargeMass_kgTNT](double R)
+	auto PsoAtR = [ChargeMass_kgTNT, Geometry](double R)
 	{
-		return UExplosionMathLibrary::PeakOverpressure(UExplosionMathLibrary::ScaledDistance(R, ChargeMass_kgTNT));
+		return UExplosionMathLibrary::PeakOverpressure(UExplosionMathLibrary::ScaledDistance(R, ChargeMass_kgTNT), Geometry);
 	};
 	double Lo = 0.0;      // Pso(0) = 808 * P0, far above any threshold
 	double Hi = 1000.0;   // expand until Pso(Hi) < threshold (far-field Pso is tiny)
@@ -636,11 +665,11 @@ double UExplosionSolverComponent::ComputeOverpressureInjuryRadius_m(double Charg
 	return 0.5 * (Lo + Hi);
 }
 
-bool UExplosionSolverComponent::IsCrumbleTriggered(double Distance_m, double ChargeMass_kgTNT, double FailureThreshold_Pa)
+bool UExplosionSolverComponent::IsCrumbleTriggered(double Distance_m, double ChargeMass_kgTNT, double FailureThreshold_Pa, EBlastGeometry Geometry)
 {
-	// a structure collapses only if the blast is strong enough at its range.
+	// a structure collapses only if the blast is strong enough at its range (geometry-aware Pso).
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
-	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
+	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z, Geometry);
 	return Pso >= FailureThreshold_Pa;
 }
 
@@ -728,9 +757,8 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 		}
 		const double R_m   = Dist_cm * 0.01;
 		const double Z     = UExplosionMathLibrary::ScaledDistance(R_m, EffectiveCharge_kgTNT);
-		const double Pso   = UExplosionMathLibrary::PeakOverpressure(Z);
-		const double Ta    = UExplosionMathLibrary::ArrivalTime(R_m, Pso);
-		const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, EffectiveCharge_kgTNT);
+		const double Ta    = UExplosionMathLibrary::TimeOfArrival(R_m, EffectiveCharge_kgTNT, BurstGeometry);
+		const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, EffectiveCharge_kgTNT, BurstGeometry);
 		const FVector Dir  = Delta / Dist_cm;
 
 		// directional charge shapes: scale the throw by the shape factor along THIS receiver
@@ -745,11 +773,8 @@ void UExplosionSolverComponent::DispatchDirectImpulseToOverlaps()
 			// (dynamic pressure i_drag = integral p^2/(rho*c^2) dt, QUADRATIC), both scaled by VelocityGain.
 			// In-grid bodies reuse this same analytical magnitude (scaled by a voxel shielding factor), so the
 			// throw scales with charge identically in and out of the grid.
-			const double bDecay = UExplosionMathLibrary::DecayCoefficient(Z, BurstGeometry, EWaveTarget::Incident);
-			const double iDrag  = UExplosionMathLibrary::DynamicPressureImpulse(Pso, Tplus, bDecay);
-			const double Sp = (ComputeRadialImpulseStrength(
-				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain)
-				+ ActiveProfile->VelocityGain * iDrag) * ShapeF;
+			const double Sp = ComputeRadialPushImpulseStrength(
+				R_m, EffectiveCharge_kgTNT, BurstGeometry, ActiveProfile->VelocityGain) * ShapeF;
 			Prim->AddImpulse(Dir * static_cast<float>(Sp), NAME_None, /*bVelChange=*/ false);
 			Stage = 1;
 			++PushedCount;
@@ -809,7 +834,6 @@ void UExplosionSolverComponent::DispatchStrainField()
 	// per-tick AddForce (chunks then fly outward correctly once broken) and the arrival time
 	// here. The math layer's 32 unit tests still validate the analytical core.
 	const double W   = EffectiveCharge_kgTNT;
-	const double W13 = FMath::Pow(FMath::Max(W, 1.0e-9), 1.0 / 3.0);
 
 	// (DEFERRED PER-CHUNK launch) -- the chunks freed last tick (collected from the break events)
 	// are now free particles, so a per-chunk DIRECTIONAL velocity reaches them (a same-tick set misses --
@@ -864,14 +888,12 @@ void UExplosionSolverComponent::DispatchStrainField()
 			continue;
 		}
 
-		const double Z   = R_m / W13;
-		const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
-		const double Ta  = UExplosionMathLibrary::ArrivalTime(R_m, Pso);
+		const double Ta = UExplosionMathLibrary::TimeOfArrival(R_m, EffectiveCharge_kgTNT, BurstGeometry);
 
 		// crumble only once the wave has ARRIVED (SimTime >= Ta) AND the local overpressure
 		// is strong enough to fail the structure. So a weak charge leaves far GCs standing; a big one
 		// levels them. (Re-checked cheaply each tick; a sub-threshold GC simply never crumbles.)
-		if (SimTime_s >= Ta && IsCrumbleTriggered(R_m, EffectiveCharge_kgTNT, CrumbleOverpressureThreshold_kPa * 1000.0))
+		if (SimTime_s >= Ta && IsCrumbleTriggered(R_m, EffectiveCharge_kgTNT, CrumbleOverpressureThreshold_kPa * 1000.0, BurstGeometry))
 		{
 			GC->CrumbleActiveClusters();
 

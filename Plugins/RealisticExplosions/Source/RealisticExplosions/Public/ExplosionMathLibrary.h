@@ -49,9 +49,9 @@ public:
 	 * the result through the normal free-air Kinney-Graham formulas to approximate ground-burst
 	 * Pso and t+ without separate hemispherical equations.
 	 *
-	 * NOTE: This is an APPROXIMATION. For thesis-grade ground-burst calculations the proper path
-	 * is DecayCoefficient(Z, EBlastGeometry::Surface, ...) which uses the dedicated Karlos Table 2
-	 * hemispherical coefficients. Use GroundReflectedMass for quick demos / Blueprint convenience.
+	 * NOTE: LEGACY shortcut, NOT used by the live solver. Surface bursts now use the dedicated
+	 * Kingery-Bulmash HEMISPHERICAL curves at the real charge mass (PeakOverpressure / PositiveDuration /
+	 * TimeOfArrival with EBlastGeometry::Surface). Kept as a quick-demo / Blueprint convenience.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
 			  meta = (DisplayName = "Ground Reflected Equivalent Mass (1.8x shortcut)"))
@@ -119,21 +119,40 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave")
 	static double ShockVelocity(double PeakOverpressure_Pa);
 
-	/** Time for the shock front to reach distance R from detonation. */
+	/** Time for the shock front to reach distance R from detonation (Rankine-Hugoniot R / Us(Pso)). */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave")
 	static double ArrivalTime(double Distance_m, double PeakOverpressure_Pa);
 
+	/**
+	 * Geometry-aware time of arrival (s). Surface (hemispherical) uses the dedicated Kingery-Bulmash /
+	 * Swisdak (1994) surface-burst arrival fit at the REAL charge mass (valid 0.06 <= Z <= 40); FreeAir
+	 * falls back to ArrivalTime(R, PeakOverpressure(Z)) (R / Us). The live solver uses this so a surface
+	 * burst arrives on its dedicated curve, not via an equivalent-mass hack.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Time Of Arrival", AdvancedDisplay = "Geometry"))
+	static double TimeOfArrival(double Distance_m, double ChargeMass_kgTNT,
+							   EBlastGeometry Geometry = EBlastGeometry::FreeAir);
+
 	// ===== Peak overpressure & positive-phase parameters =====
 
-	/** Kinney-Graham peak side-on overpressure (Pa). Valid 0.05 <= Z <= 500. */
+	/**
+	 * Peak side-on (incident) overpressure (Pa). FreeAir (spherical) = Kinney-Graham (valid 0.05 <= Z <= 500);
+	 * Surface (hemispherical) = dedicated Kingery-Bulmash / Swisdak (1994) surface-burst fit at the REAL
+	 * charge mass (no 1.8x equivalent-mass approximation), valid 0.2 <= Z <= 198.5.
+	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Peak Overpressure (Kinney-Graham)"))
-	static double PeakOverpressure(double Z);
+			  meta = (DisplayName = "Peak Overpressure", AdvancedDisplay = "Geometry"))
+	static double PeakOverpressure(double Z, EBlastGeometry Geometry = EBlastGeometry::FreeAir);
 
-	/** Positive-phase duration in seconds (Zhou-Wang-Li form, matches Kinney-Graham table within 1%). */
+	/**
+	 * Positive-phase duration (s). FreeAir = Zhou-Wang-Li (matches Kinney-Graham within 1%); Surface =
+	 * Kingery-Bulmash / Swisdak (1994) hemispherical surface-burst fit (real mass), valid 0.2 <= Z <= 40.
+	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Positive Phase Duration"))
-	static double PositiveDuration(double Z, double ChargeMass_kgTNT);
+			  meta = (DisplayName = "Positive Phase Duration", AdvancedDisplay = "Geometry"))
+	static double PositiveDuration(double Z, double ChargeMass_kgTNT,
+								   EBlastGeometry Geometry = EBlastGeometry::FreeAir);
 
 	/**
 	 * Karlos 2016 decay coefficient b(Z), via the piecewise-polynomial fit in Tables 1 & 2.
@@ -233,6 +252,19 @@ public:
 			  meta = (DisplayName = "Extended Friedlander Pressure (Teich)"))
 	static double ExtendedFriedlanderTeich(
 		double TimeSinceArrival_s, double Pso_Pa, double PositiveDuration_s, double Z);
+
+	/**
+	 * Incident negative-phase specific impulse i- in Pa.s, as the closed-form integral of the Extended
+	 * Friedlander suction tail (t = T+ -> infinity): i- = C_r-(Z) * Pso * T+ * exp(-alpha) / alpha^2,
+	 * with alpha(Z) and C_r-(Z) the same Teich coefficients used by ExtendedFriedlanderTeich. Because it
+	 * rides on the INCIDENT Kinney-Graham Pso it is on the same basis as PositiveImpulse / DynamicPressureImpulse
+	 * (unlike NegativeImpulse, which is reflected-hemispherical and ~2.5-3x the incident i+ near the charge).
+	 * NOTE: i-/i+ rises with Z and exceeds 1 beyond Z ~ 1.8 (real far-field rise + Friedlander-tail inflation
+	 * when alpha < 1), so callers cap it for a net-outward throw. Source: Teich & Gebbeken (2010); Rigby 2014 Eq. 10.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
+			  meta = (DisplayName = "Negative Phase Impulse (Incident, Teich tail)"))
+	static double IncidentNegativeImpulse(double Pso_Pa, double PositiveDuration_s, double Z);
 
 	// ===== Thermal =====
 

@@ -89,36 +89,45 @@ public:
 	                                           EBlastGeometry Geometry, double VelocityGain);
 
 	/**
-	 * impulse-momentum launch SPEED (m/s) of a crumbled chunk:
-	 *   v = J / m = ComputeRadialImpulseStrength(...) / ChunkMass = i+(Z) * VelocityGain / mass.
-	 * The engine's AddRadialImpulse(bVelChange=false) is mass-scaled, so this is the dv each chunk
-	 * actually receives. Impulse-momentum theorem (J = m*v) with blast impulse J = specific-impulse
-	 * i+ * effective loaded area; VelocityGain plays the role of that area (modulo a fixed unit
-	 * constant). Sources: Tyas/Rigby et al. (2019) Experimental Mechanics; UFC 3-340-02. Returns 0
-	 * for non-positive mass.
+	 * total OUTWARD (push) specific-impulse magnitude (scaled by VelocityGain) for a body/chunk at range R:
+	 * the UFC 3-340-02 total object loading = diffraction i+(Z) (PositiveImpulse) + drag i_drag(Z)
+	 * (DynamicPressureImpulse). Shared by the Path B outward kick, the GC chunk launch, and the suction cap,
+	 * so the throw is consistent across the grid boundary and at every charge. Static + pure. Incident wave.
+	 */
+	static double ComputeRadialPushImpulseStrength(double Distance_m, double ChargeMass_kgTNT,
+	                                               EBlastGeometry Geometry, double VelocityGain);
+
+	/**
+	 * impulse-momentum NET launch SPEED (m/s) of a crumbled chunk (sphere reference, no shape factor):
+	 *   v = (ComputeRadialPushImpulseStrength - ComputeRadialSuctionImpulseStrength) / ChunkMass.
+	 * i.e. the drag-inclusive outward push minus the capped incident suction -- the dv a chunk actually
+	 * receives (ApplyLinearVelocity is mass-scaled). Impulse-momentum theorem (J = m*v); VelocityGain plays
+	 * the role of the effective loaded area. Sources: Tyas/Rigby et al. (2019) Experimental Mechanics;
+	 * UFC 3-340-02. Returns 0 for non-positive mass.
 	 */
 	static double ComputeChunkLaunchSpeed(double Distance_m, double ChargeMass_kgTNT,
 	                                      EBlastGeometry Geometry, double VelocityGain, double ChunkMass_kg);
 
 	/**
-	 * DIRECTIONAL per-chunk launch velocity (cm/s) for a crumbled GC fragment: the
-	 * chunk flies along its OWN radial direction Dir = normalize(ChunkWorldPos - DetonationLocation),
-	 * with the impulse-momentum magnitude ComputeRadialImpulseStrength(R_chunk)/ChunkMass scaled by the
-	 * SAME energy-conserving charge-shape factor used by the rigid-body throw + Step-1 damage. Broadside
-	 * chunks outrun end-on chunks for a rod; sphere -> factor 1 -> the (now per-chunk-R) uniform throw.
-	 * Returns ZeroVector for a degenerate direction / non-positive mass. See AD-23 / formula (R).
+	 * DIRECTIONAL per-chunk launch velocity (cm/s) for a crumbled GC fragment: the chunk flies along its OWN
+	 * radial direction Dir = normalize(ChunkWorldPos - DetonationLocation), with the impulse-momentum magnitude
+	 * (ComputeRadialPushImpulseStrength - ComputeRadialSuctionImpulseStrength)/ChunkMass scaled by the SAME
+	 * energy-conserving charge-shape factor used by the rigid-body throw + damage. So a chunk feels the full
+	 * drag-inclusive push minus the capped incident suction (net is always >= 0.5*push -> it always launches
+	 * outward). Broadside chunks outrun end-on chunks for a rod; sphere -> factor 1. Returns ZeroVector for a
+	 * degenerate direction / non-positive mass. See AD-23 / formula (R).
 	 */
 	static FVector ComputeDirectionalChunkLaunchVelocity(const FVector& ChunkWorldPos,
 		const FVector& DetonationLocation, double ChargeMass_kgTNT, EBlastGeometry Geometry,
 		double VelocityGain, double ChunkMass_kg, const FChargeGeometry& ChargeShape);
 
 	/**
-	 * fix -- inward (suction / "implosion") specific-impulse magnitude for Path B, applied
-	 * INWARD once the positive phase ends. Returned as a fixed FRACTION of the outward impulse
-	 * (SuctionImpulseFraction * ComputeRadialImpulseStrength) so it shares the incident basis and is
-	 * guaranteed < i+ (net throw stays outward). The raw Rigby NegativeImpulse is reflected-
-	 * hemispherical basis and overcounts ~8x vs the incident i+ (it would re-create the suck-in bug),
-	 * so it is NOT used directly; a Z-dependent incident-basis i- is a later refinement. Static + pure.
+	 * inward (suction / "implosion") specific-impulse magnitude, applied INWARD once the positive phase ends
+	 * (Path B) and subtracted from the chunk launch (Path A2). The physical INCIDENT negative impulse
+	 * IncidentNegativeImpulse(Pso, T+, Z) * VelocityGain (closed-form Teich-tail integral, same basis as the
+	 * push), CAPPED at MaxSuctionFractionOfPush (0.5) of ComputeRadialPushImpulseStrength so the net throw is
+	 * always >= 50% outward and never reverses. The raw Rigby NegativeImpulse is reflected-hemispherical
+	 * (~2.5-3x the incident i+) and is NOT used here. Static + pure.
 	 */
 	static double ComputeRadialSuctionImpulseStrength(double Distance_m, double ChargeMass_kgTNT,
 	                                                  EBlastGeometry Geometry, double VelocityGain);
@@ -152,17 +161,20 @@ public:
 	 * from 0 at PsoThreshold to 1 at PsoLethal (free-field; delegates to ...FromPressure).
 	 */
 	static double ComputeOverpressureDamageFraction(double Distance_m, double ChargeMass_kgTNT,
-	                                                double PsoThreshold_Pa, double PsoLethal_Pa);
+	                                                double PsoThreshold_Pa, double PsoLethal_Pa,
+	                                                EBlastGeometry Geometry = EBlastGeometry::FreeAir);
 
 	/** Largest R (m) where Pso(Z(R)) >= PsoThreshold -- the overpressure injury radius (bisection). */
-	static double ComputeOverpressureInjuryRadius_m(double ChargeMass_kgTNT, double PsoThreshold_Pa);
+	static double ComputeOverpressureInjuryRadius_m(double ChargeMass_kgTNT, double PsoThreshold_Pa,
+	                                                EBlastGeometry Geometry = EBlastGeometry::FreeAir);
 
 	/**
 	 * crumble gate predicate: true when the local peak overpressure at distance R
 	 * reaches the structural failure threshold, i.e. PeakOverpressure(ScaledDistance(R,W)) >= Pa.
 	 * So a structure only collapses if the blast is strong enough at its range.
 	 */
-	static bool IsCrumbleTriggered(double Distance_m, double ChargeMass_kgTNT, double FailureThreshold_Pa);
+	static bool IsCrumbleTriggered(double Distance_m, double ChargeMass_kgTNT, double FailureThreshold_Pa,
+	                               EBlastGeometry Geometry = EBlastGeometry::FreeAir);
 
 	// ===== Solver settings =====
 

@@ -665,7 +665,7 @@ void UExplosionAcousticSolverComponent::RebuildSharedGrid()
 		UE::RealisticExplosions::Voxel::FBlastSource Src;
 		Src.Cell             = Solver.Grid.WorldToCellClamped(Spec.Pos);
 		Src.ChargeMass_kgTNT = Spec.Charge_kgTNT;
-		Src.Geometry         = EBlastGeometry::FreeAir;
+		Src.Geometry         = CachedBurstGeometry;   // dedicated KB hemispherical curves for a surface burst
 		Src.Shape            = Spec.Shape;
 		Sources.Add(Src);
 	}
@@ -827,10 +827,10 @@ void UExplosionAcousticSolverComponent::ApplyFieldImpulses()
 
 	// The in-grid throw MAGNITUDE comes from the calibrated ANALYTICAL model (so it scales with charge
 	// IDENTICALLY to the out-of-grid Path B throw -- the LINEAR voxel field spreads ~1/R from a fixed
-	// near-field seed, so its own magnitude scales wrong with charge). The voxel impulse field is used ONLY
-	// for GEOMETRY: the diffracted DIRECTION + a 0..1 SHIELDING factor (and, via its directional soft source,
-	// the charge-shape lobe), normalized by the free-field envelope at each radius so its arbitrary scale
-	// cancels.
+	// near-field seed, so its own magnitude scales wrong with charge). It is the SAME net the other paths use:
+	// the drag-inclusive push minus the capped incident suction. The voxel impulse field is used ONLY for
+	// GEOMETRY: the diffracted DIRECTION + a 0..1 SHIELDING factor (and, via its directional soft source, the
+	// charge-shape lobe), normalized by the free-field envelope at each radius so its arbitrary scale cancels.
 	TArray<FVector3f> Jv;
 	if (!Runner->FetchImpulseField(Jv) || Jv.Num() != G.NumCells())
 	{
@@ -898,17 +898,17 @@ void UExplosionAcousticSolverComponent::ApplyFieldImpulses()
 		if (R_cm < 1.0) { continue; }   // co-located -> skip degenerate
 		const double R_m = R_cm * 0.01;
 
-		// ANALYTICAL (isotropic) magnitude -- the SAME calibrated impulse Path B applies at this distance:
-		// diffraction i+ (linear) + drag (quadratic), both * VelocityGain. NO ShapeF here -- the voxel field's
-		// directional soft source already carries the charge-shape lobe (side cells have larger |J_voxel|),
-		// so the geometry factor below supplies it; multiplying by ShapeF too would double-count it.
-		const double Z      = UExplosionMathLibrary::ScaledDistance(R_m, Src->Charge_kgTNT);
-		const double Pso    = UExplosionMathLibrary::PeakOverpressure(Z);
-		const double Tplus  = UExplosionMathLibrary::PositiveDuration(Z, Src->Charge_kgTNT);
-		const double bDecay = UExplosionMathLibrary::DecayCoefficient(Z, CachedBurstGeometry, EWaveTarget::Incident);
-		const double M = UExplosionSolverComponent::ComputeRadialImpulseStrength(
-				R_m, Src->Charge_kgTNT, CachedBurstGeometry, CachedVelocityGain)
-			+ CachedVelocityGain * UExplosionMathLibrary::DynamicPressureImpulse(Pso, Tplus, bDecay);
+		// ANALYTICAL (isotropic) NET magnitude -- the SAME calibrated impulse the out-of-grid paths apply at
+		// this distance: the drag-inclusive push (diffraction i+ + drag) MINUS the capped incident suction
+		// (>= 0.5*push), so an in-grid body throws consistently with one just outside the grid (Path B) and
+		// with the GC chunks (Path A2). NO ShapeF here -- the voxel field's directional soft source already
+		// carries the charge-shape lobe (side cells have larger |J_voxel|), so the geometry factor below
+		// supplies it; multiplying by ShapeF too would double-count it.
+		const double Push    = UExplosionSolverComponent::ComputeRadialPushImpulseStrength(
+			R_m, Src->Charge_kgTNT, CachedBurstGeometry, CachedVelocityGain);
+		const double Suction = UExplosionSolverComponent::ComputeRadialSuctionImpulseStrength(
+			R_m, Src->Charge_kgTNT, CachedBurstGeometry, CachedVelocityGain);
+		const double M = Push - Suction;   // net outward (>= 0.5*push by the suction cap)
 
 		// GEOMETRY factor: diffracted direction + shielding, from the voxel impulse normalized by the
 		// free-field envelope at this radius (the arbitrary voxel scale cancels). Deep shadow / no reference

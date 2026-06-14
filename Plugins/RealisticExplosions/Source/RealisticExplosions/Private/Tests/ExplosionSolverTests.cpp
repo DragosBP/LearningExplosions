@@ -125,23 +125,41 @@ bool FRX_Solver_NullProfileIsNoOp::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_SurfaceBurstAppliesGroundFactor,
-	"RealisticExplosions.Solver.SurfaceBurstAppliesGroundFactor", RX_TEST_FLAGS)
-bool FRX_Solver_SurfaceBurstAppliesGroundFactor::RunTest(const FString&)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Solver_SurfaceBurstHemispherical,
+	"RealisticExplosions.Solver.SurfaceBurstHemispherical", RX_TEST_FLAGS)
+bool FRX_Solver_SurfaceBurstHemispherical::RunTest(const FString&)
 {
+	// Surface bursts now use the REAL charge mass with dedicated Kingery-Bulmash HEMISPHERICAL curves --
+	// NOT the legacy 1.8x equivalent-mass shortcut. So the effective charge is unchanged for BOTH geometries,
+	// and the ground enhancement shows up as a stronger blast (higher Pso -> bigger push, larger injury
+	// radius) at the same range.
+	using S = UExplosionSolverComponent;
 	UExplosionProfile* Profile = NewObject<UExplosionProfile>();
 	Profile->ChargeMass_kg = 1.0;
 	Profile->ExplosiveType = EExplosiveType::TNT;
 
 	UExplosionSolverComponent* FreeAir = NewObject<UExplosionSolverComponent>();
 	FreeAir->Detonate(Profile, FVector::ZeroVector, EBlastGeometry::FreeAir);
-	TestNearlyEqual(TEXT("FreeAir charge unchanged"),
-		FreeAir->EffectiveCharge_kgTNT, 1.0, 1e-9);
-
 	UExplosionSolverComponent* Surface = NewObject<UExplosionSolverComponent>();
 	Surface->Detonate(Profile, FVector::ZeroVector, EBlastGeometry::Surface);
-	TestNearlyEqual(TEXT("Surface burst applies UFC 3-340-02 1.8x ground factor"),
-		Surface->EffectiveCharge_kgTNT, 1.8, 1e-9);
+
+	// No mass scaling any more: the effective TNT mass is the real charge for both geometries.
+	TestNearlyEqual(TEXT("FreeAir effective charge = real mass"), FreeAir->EffectiveCharge_kgTNT, 1.0, 1e-9);
+	TestNearlyEqual(TEXT("Surface effective charge = real mass (no 1.8x)"), Surface->EffectiveCharge_kgTNT, 1.0, 1e-9);
+
+	// Ground enhancement via the hemispherical curves: at the same range a surface burst pushes harder than
+	// free-air and injures over a larger radius (its incident Pso is higher).
+	const double W = 1.0, gain = 1.0;
+	const double PushSurf = S::ComputeRadialPushImpulseStrength(3.0, W, EBlastGeometry::Surface, gain);
+	const double PushAir  = S::ComputeRadialPushImpulseStrength(3.0, W, EBlastGeometry::FreeAir, gain);
+	TestTrue(*FString::Printf(TEXT("surface push > free-air push (%.3g > %.3g)"), PushSurf, PushAir),
+		PushSurf > PushAir);
+
+	const double Thr = UE::RealisticExplosions::BlastInjury::Pso_InjuryThreshold_Pa;
+	const double InjSurf = S::ComputeOverpressureInjuryRadius_m(W, Thr, EBlastGeometry::Surface);
+	const double InjAir  = S::ComputeOverpressureInjuryRadius_m(W, Thr, EBlastGeometry::FreeAir);
+	TestTrue(*FString::Printf(TEXT("surface injury radius > free-air (%.3g > %.3g)"), InjSurf, InjAir),
+		InjSurf > InjAir);
 	return true;
 }
 
@@ -537,9 +555,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_Calibration_ImpulseMomentumScaling,
 	"RealisticExplosions.Solver.Calibration_ImpulseMomentumScaling", RX_TEST_FLAGS)
 bool FRX_Calibration_ImpulseMomentumScaling::RunTest(const FString&)
 {
-	// the chunk launch speed follows the impulse-momentum theorem
-	// v = i+(Z) * VelocityGain / mass: linear in VelocityGain, inverse in mass, and decreasing with
-	// distance (tracks i+). Sources: Tyas/Rigby (2019) Exp. Mechanics; UFC 3-340-02.
+	// the chunk launch speed follows the impulse-momentum theorem v = NET / mass, NET =
+	// push (diffraction + drag) - capped suction: linear in VelocityGain, inverse in mass, and decreasing
+	// with distance. Sources: Tyas/Rigby (2019) Exp. Mechanics; UFC 3-340-02.
 	using S = UExplosionSolverComponent;
 	const double R = 2.0, W = 1.0, m = 10.0;
 	const EBlastGeometry G = EBlastGeometry::FreeAir;
@@ -570,8 +588,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_GCChunk_DirectionalLaunchVelocity,
 	"RealisticExplosions.Solver.GCChunk_DirectionalLaunchVelocity", RX_TEST_FLAGS)
 bool FRX_GCChunk_DirectionalLaunchVelocity::RunTest(const FString&)
 {
-	// per-chunk GC launch is DIRECTIONAL: a chunk flies along its OWN radial direction
-	// with magnitude i+(Z)*VelocityGain/mass scaled by the charge-shape factor. For a +X-axis rod a
+	// per-chunk GC launch is DIRECTIONAL: a chunk flies along its OWN radial direction with the net
+	// (push - capped suction)/mass magnitude scaled by the charge-shape factor. For a +X-axis rod a
 	// BROADSIDE chunk (+Y) outruns an END-ON chunk (+X) at equal radius; a sphere is uniform.
 	using S = UExplosionSolverComponent;
 	const FVector Det(0, 0, 0);
@@ -611,6 +629,19 @@ bool FRX_GCChunk_DirectionalLaunchVelocity::RunTest(const FString&)
 	const double vFar  = S::ComputeDirectionalChunkLaunchVelocity(FVector(1000, 0, 0), Det, W, G, gain, m, Ball).Size();
 	TestTrue(TEXT("|v| decreases with distance"), vNear > vFar && vFar > 0.0);
 
+	// Suction-cap guarantee: far out (where the incident i- exceeds i+) the cap engages, so a chunk STILL
+	// launches outward at exactly 50% of the drag-inclusive push/mass -- never the dead "crumble but don't
+	// fly" case. (Sphere -> ShapeF = 1, so |v| = net/mass.)
+	{
+		const double Rfar_m = 5.0;
+		const FVector Far(Rfar_m * 100.0, 0, 0);
+		const double NetFar = S::ComputeDirectionalChunkLaunchVelocity(Far, Det, W, G, gain, m, Ball).Size();
+		const double PushFar = S::ComputeRadialPushImpulseStrength(Rfar_m, W, G, gain);
+		TestTrue(TEXT("far chunk still launches outward"), NetFar > 0.0);
+		TestNearlyEqual(TEXT("far chunk launch == 0.5*push/mass (cap engaged)"),
+			NetFar, 0.5 * PushFar / m, (0.5 * PushFar / m) * 1e-6);
+	}
+
 	// Defensive: zero mass and chunk-at-detonation -> ZeroVector.
 	TestTrue(TEXT("zero mass -> 0"),
 		S::ComputeDirectionalChunkLaunchVelocity(Side, Det, W, G, gain, 0.0, Ball).IsNearlyZero());
@@ -623,24 +654,27 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_PathB_RigidBodyImpulseMomentum,
 	"RealisticExplosions.Solver.PathB_RigidBodyImpulseMomentum", RX_TEST_FLAGS)
 bool FRX_PathB_RigidBodyImpulseMomentum::RunTest(const FString&)
 {
-	// fix -- Path B rigid bodies now launch via the same impulse-momentum model as the GC
-	// chunks (one OUTWARD i+ impulse), plus a smaller INWARD i- ("implosion") impulse. Verify both
-	// strength helpers: positive, distance-falloff, linear in gain, and i- < i+ (net throw outward).
+	// Path B rigid bodies launch via the impulse-momentum model: an OUTWARD push impulse (UFC total loading =
+	// diffraction i+ + drag i_drag) at arrival, then a smaller INWARD i- ("implosion") after T+. The inward
+	// impulse is the physical INCIDENT negative impulse, CAPPED at 0.5*push so the net throw is always outward.
 	using S = UExplosionSolverComponent;
+	using M = UExplosionMathLibrary;
 	const double W = 1.0, gain = 1.0;
 	const EBlastGeometry G = EBlastGeometry::FreeAir;
 
-	// OUTWARD impulse (shared with the chunk launch).
-	const double Sp1  = S::ComputeRadialImpulseStrength(1.0,  W, G, gain);
-	const double Sp5  = S::ComputeRadialImpulseStrength(5.0,  W, G, gain);
-	const double Sp10 = S::ComputeRadialImpulseStrength(10.0, W, G, gain);
-	TestTrue(TEXT("outward impulse positive"), Sp1 > 0.0);
-	TestTrue(TEXT("outward impulse decreases with distance"), Sp1 > Sp5 && Sp5 > Sp10);
-	TestNearlyEqual(TEXT("outward impulse linear in gain"),
-		S::ComputeRadialImpulseStrength(1.0, W, G, 2.0 * gain), 2.0 * Sp1, FMath::Abs(Sp1) * 1e-9);
+	// OUTWARD push = diffraction + drag: positive, falls with distance, linear in gain, and > the
+	// diffraction-only i+ (the drag term is added).
+	const double Push1  = S::ComputeRadialPushImpulseStrength(1.0,  W, G, gain);
+	const double Push5  = S::ComputeRadialPushImpulseStrength(5.0,  W, G, gain);
+	const double Push10 = S::ComputeRadialPushImpulseStrength(10.0, W, G, gain);
+	TestTrue(TEXT("push positive"), Push1 > 0.0);
+	TestTrue(TEXT("push decreases with distance"), Push1 > Push5 && Push5 > Push10);
+	TestTrue(TEXT("push includes drag (> diffraction-only i+)"),
+		Push1 > S::ComputeRadialImpulseStrength(1.0, W, G, gain));
+	TestNearlyEqual(TEXT("push linear in gain"),
+		S::ComputeRadialPushImpulseStrength(1.0, W, G, 2.0 * gain), 2.0 * Push1, FMath::Abs(Push1) * 1e-9);
 
-	// INWARD suction impulse = a fixed FRACTION of the outward impulse (same incident basis), so it is
-	// guaranteed < i+ (net throw outward) and shares i+'s distance-falloff + gain-linearity.
+	// INWARD suction: positive, falls with distance, linear in gain.
 	const double Sn1  = S::ComputeRadialSuctionImpulseStrength(1.0,  W, G, gain);
 	const double Sn5  = S::ComputeRadialSuctionImpulseStrength(5.0,  W, G, gain);
 	TestTrue(TEXT("suction impulse positive"), Sn1 > 0.0);
@@ -648,10 +682,22 @@ bool FRX_PathB_RigidBodyImpulseMomentum::RunTest(const FString&)
 	TestNearlyEqual(TEXT("suction impulse linear in gain"),
 		S::ComputeRadialSuctionImpulseStrength(1.0, W, G, 2.0 * gain), 2.0 * Sn1, FMath::Abs(Sn1) * 1e-9);
 
-	// i- is a fraction of i+ at the same range -> the net throw stays OUTWARD (no hard pull-in artifact).
-	TestTrue(*FString::Printf(TEXT("suction < push so net outward (i-=%.3g < i+=%.3g)"), Sn1, Sp1),
-		Sn1 < Sp1);
-	TestTrue(TEXT("suction is a fixed fraction of push"), FMath::IsNearlyEqual(Sn1 / Sp1, 0.4, 1e-6));
+	// Suction is always <= 0.5*push (the cap) -> net throw is always >= 0.5*push outward, never reverses.
+	TestTrue(TEXT("suction <= 0.5*push at R=1"), Sn1 <= 0.5 * Push1 + 1e-9);
+	TestTrue(TEXT("suction <= 0.5*push at R=5"), Sn5 <= 0.5 * Push5 + 1e-9);
+	TestTrue(TEXT("suction < push so net outward"), Sn1 < Push1);
+
+	// Near the charge the incident i- is below the cap, so the helper returns the REAL incident impulse.
+	const double Z1 = M::ScaledDistance(1.0, W);
+	const double iMinus1 = M::IncidentNegativeImpulse(M::PeakOverpressure(Z1), M::PositiveDuration(Z1, W), Z1) * gain;
+	TestTrue(TEXT("near-field incident i- below the cap"), iMinus1 < 0.5 * Push1);
+	TestNearlyEqual(TEXT("near-field suction == incident i- (uncapped)"), Sn1, iMinus1, FMath::Abs(iMinus1) * 1e-9);
+
+	// Far out the incident i- exceeds the cap, so the cap engages: suction == 0.5*push.
+	const double Z5 = M::ScaledDistance(5.0, W);
+	const double iMinus5 = M::IncidentNegativeImpulse(M::PeakOverpressure(Z5), M::PositiveDuration(Z5, W), Z5) * gain;
+	TestTrue(TEXT("far-field incident i- exceeds the cap"), iMinus5 > 0.5 * Push5);
+	TestNearlyEqual(TEXT("far-field suction == 0.5*push (capped)"), Sn5, 0.5 * Push5, FMath::Abs(0.5 * Push5) * 1e-9);
 
 	// Defensive: degenerate inputs -> 0.
 	TestNearlyEqual(TEXT("zero distance -> 0"), S::ComputeRadialSuctionImpulseStrength(0.0, W, G, gain), 0.0, 1e-12);

@@ -30,7 +30,7 @@ in isolation and reused independently of any scene:
   LAYER 1 -- Analytical math (stateless, pure, thread-safe)
      UExplosionMathLibrary : UBlueprintFunctionLibrary
      ~19 static double-precision functions implementing the blast equations. No globals, no
-     allocation, no engine side effects. Validated by 84 headless automation tests.
+     allocation, no engine side effects. Validated by 87 headless automation tests.
 
   LAYER 1.5 -- Voxel acoustic FDTD core (pure C++, no UObject, thread-safe)
      FExplosionVoxelGrid + FAcousticFDTDSolver + Voxel/{VoxelizeScene, BlastFDTDDriver, FieldSampling}
@@ -55,7 +55,7 @@ Data flow for a single detonation:
   AExplosionEpicenter.Detonate()
      -> DetectBurstGeometry()  (downward line trace -> FreeAir / Surface)
      -> UExplosionSolverComponent.Detonate(Profile, WorldLocation, Geometry)
-          - EffectiveCharge_kgTNT = Profile.GetEffectiveTNTMass_kg()  [* 1.8 if Surface]
+          - EffectiveCharge_kgTNT = Profile.GetEffectiveTNTMass_kg()  [real mass; surface = hemispherical curves]
           - ShockFrontRadius_m    = FireballRadius(W)   (front detaches from the fireball)
           - spawns held Niagara: NS_Shockwave, NS_GroundDust; one-shot NS_Fireball
           - caches ground Z (line trace) for the debug circle
@@ -167,7 +167,7 @@ Plugin root: Plugins/RealisticExplosions/
       Voxel/{ExplosionVoxelGrid,AcousticFDTDSolver,VoxelizeScene,BlastFDTDDriver,FieldSampling}.cpp
       GPU/{AcousticGPUParity,AcousticGPUBlastParity,AcousticGPUImpulseParity,AcousticGPUStreamParity}Console.cpp
                                           -- RDG console harnesses (RX.GPU* parity, PIE-only)
-      Tests/ExplosionTestsCommon.h + Explosion{Math,Solver,Voxel,Settings}Tests.cpp -- 84 automation tests
+      Tests/ExplosionTestsCommon.h + Explosion{Math,Solver,Voxel,Settings}Tests.cpp -- 87 automation tests
   Source/RealisticExplosionsGPU/            -- GPU compute-shader FDTD (Runtime; PostConfigInit)
     RealisticExplosionsGPU.Build.cs         -- deps: Core, RenderCore, RHI, Projects (no UObjects)
     Public/AcousticGPUSolver.h (+ Private/.cpp) -- plain-C++ API: DispatchBlastFull + the streaming
@@ -232,12 +232,15 @@ Key scaling variable used by almost every formula:
     Source: canonical TNT-equivalent table (en.wikipedia.org/wiki/TNT_equivalent).
     Used: UExplosionProfile::GetEffectiveTNTMass_kg -> feeds W everywhere.
 
-(B) GROUND-REFLECTED EQUIVALENT MASS (quick surface-burst shortcut)
-    W_eff = 1.8 * W      (surface burst)   ;   W      (free air)
-    Source: UFC 3-340-02 (DoD 2008) Mach-reflection factor (2.0 ideal; 1.8 accounts for crater /
-    dust / ground heating losses).
-    Used: UExplosionSolverComponent::Detonate when Geometry == Surface. The thesis-accurate path
-    is instead to select the hemispherical Karlos Table 2 in DecayCoefficient.
+(B) SURFACE BURST = DEDICATED HEMISPHERICAL CURVES (no equivalent-mass shortcut)
+    A surface burst uses its REAL TNT mass with the Kingery-Bulmash / Swisdak (1994) HEMISPHERICAL fits for
+    Pso, positive duration and time of arrival (threaded via EBlastGeometry::Surface), plus the Karlos
+    Table 2 hemispherical decay coefficient b. By the mirror-image principle a hemispherical surface burst is
+    ~2x a free-air sphere; the KB hemispherical curves capture the real-ground response directly at the true
+    mass. (The legacy GroundReflectedMass W_eff = 1.8*W shortcut is kept ONLY as a Blueprint convenience --
+    the live solver no longer uses it.)
+    Source: Kingery & Bulmash (1984) ARBRL-TR-02555; Swisdak (1994) NSWC; coefficients per the
+    open-source kingery-bulmash package.
 
 (C) SCALED DISTANCE (Hopkinson-Cranz)
     Z = R / W^(1/3)
@@ -304,7 +307,7 @@ Key scaling variable used by almost every formula:
     434 * Z^(-0.842)              for 5.25  < Z <= 37.6   (units kPa.ms/kg^(1/3) -> Pa.s after *W^(1/3))
     Source: Rigby et al. (2014) Eq. 4.
     Used: NegativeDuration. NOTE: it is REFLECTED-basis data; subtracting it from the INCIDENT i+
-    is invalid (see section 9, "net impulse" decision), so fragment launch uses i+ only for now.
+    is invalid, so the throw's suction uses the incident-basis IncidentNegativeImpulse (P2) instead.
 
 (M) NEGATIVE-PHASE DURATION
     T- = 16 * i_r- / (9 * |p_r,min|)
@@ -328,6 +331,12 @@ Key scaling variable used by almost every formula:
     Source: Teich & Gebbeken (2010), reformulated in Rigby (2014) Eq. 10.
     Used: Path B temporal waveform (alternative negative model, selectable per profile). One smooth
     curve for both phases; does NOT preserve empirical i_r-.
+
+(P2) INCIDENT NEGATIVE IMPULSE i-(Z) -- closed-form integral of the (P) suction tail (t = T+ -> inf):
+    i- = C_r-(Z) * Pso * T+ * exp(-alpha) / alpha^2     (alpha, C_r- as in (P))
+    Source: Teich & Gebbeken (2010) / Rigby (2014) Eq. 10, integrated analytically -- ML::IncidentNegativeImpulse.
+    Incident basis (rides on the incident Pso, like i+), unlike the reflected (L). i-/i+ rises with Z and
+    exceeds 1 past Z~1.8, hence the throw caps it. Used: the INWARD suction impulse (Path B + GC chunks).
 
 (Q) FIREBALL RADIUS (Brode)
     Rf = 0.28 * W^(1/3)   [m]
@@ -365,17 +374,17 @@ Key scaling variable used by almost every formula:
 --------------------------------------------------------------------------------
 3.2 How the formulas chain into the live simulation
 --------------------------------------------------------------------------------
-  Charge:        W = ChargeMass_kg * RE  (x1.8 if surface)
+  Charge:        W = ChargeMass_kg * RE  (real mass; surface = hemispherical curves)
   Per distance:  Z = R/W^(1/3) -> Pso(Z), T+(Z,W), b(Z), Ta(R,Pso)
   Shock front:   R(t+dt) = R(t) + Us(Pso(Z(R))) * dt           (decelerating front)
   Wave at body:  tau = SimTime - Ta;  P_signed = Friedlander(positive) then Cubic/Teich(negative)
   Rigid body:    at Ta -> outward AddImpulse(VelocityGain*(i+(Z) + i_drag(Z))*ShapeF) -- UFC diffraction
-                 (linear) + drag (quadratic) total impulse (3.2c; in-grid bodies reuse this magnitude x a
+                 (linear) + drag (quadratic) total impulse (3.2c; in-grid bodies reuse this NET (push - capped suction) x a
                  voxel shielding factor); at Ta+T+ -> inward
-                 AddImpulse(0.4*i+(Z)*VelocityGain*ShapeF, the "implosion"). Frame-rate-independent kicks
+                 AddImpulse(min(i-(Z)*VelocityGain, 0.5*push)*ShapeF, the "implosion"). Frame-rate-independent kicks
                  (Path B; see 3.2b). ShapeF = GetChargeShapeFactor(Geometry, Dir) (3.1 R).
-  GC fragment:   at SimTime >= Ta -> Crumble + radial impulse, Strength = i+(Z) * VelocityGain (diffraction
-                 only for now; drag term is a noted follow-up for GC chunks)
+  GC fragment:   at SimTime >= Ta -> Crumble + per-chunk launch, Net = push(i+ + i_drag) - capped suction
+                 (drag-inclusive, same model as Path B; always >= 0.5*push so chunks always launch)
   Fireball/dust: Rf(W) sizes the fireball; Intensity = clamp(Pso_front / P0, 0..1) drives VFX
 
 --------------------------------------------------------------------------------
@@ -386,16 +395,17 @@ per-tick AddForce(P_signed) integrates a sharp transient as force x physics-dt, 
 the tall, brief positive spike and OVER-samples the long, shallow negative trough -> the result was
 frame-rate-dependent and the suction dominated (objects sucked IN). Fixed by switching to the
 impulse-momentum model the GC chunks already use: each body gets TWO one-shot impulses --
-  (1) OUTWARD at the wave's arrival Ta:        J+ = i+(Z) * VelocityGain          (AddImpulse, bVelChange=false -> dv = J/m)
-  (2) INWARD ("implosion") at Ta + T+:         J- = SuctionFraction * J+,  SuctionFraction = 0.4
-Because J- < J+ the net throw is OUTWARD with a smaller pull-back. Both are analytical impulses, so
-the throw is frame-rate-independent (identical at normal speed and slomo). NOTE on the suction
-magnitude: the raw Rigby NegativeImpulse i-(Z) is reflected-hemispherical basis and at Z~1 is ~8x the
-incident i+ (it would re-create the suck-in artefact), so we use a fixed fraction of the incident i+
-(empirical near-to-mid-field i-/i+ ~ 0.2-0.5; Rigby 2014) -- a consistent-basis approximation pending
-a Z-dependent incident-basis i-. Bodies INSIDE the voxel grid are skipped here and driven by the
-geometry-aware acoustic field instead. Used: ComputeRadialImpulseStrength (i+) +
-ComputeRadialSuctionImpulseStrength (0.4*i+); DispatchDirectImpulseToOverlaps (per-body 2-stage gate).
+  (1) OUTWARD at the wave's arrival Ta:        J+ = (i+(Z) + i_drag(Z)) * VelocityGain   (UFC total loading; dv = J/m)
+  (2) INWARD ("implosion") at Ta + T+:         J- = min(IncidentNegativeImpulse(Z) * VelocityGain, 0.5*J+)
+Because J- is capped at 0.5*J+ the net throw is always OUTWARD (>= 50% of the push) with a smaller
+pull-back. Both are analytical impulses, so the throw is frame-rate-independent (identical at normal
+speed and slomo). SUCTION magnitude: the physical INCIDENT negative impulse IncidentNegativeImpulse(Z)
+(closed-form Teich-tail integral, same incident basis as i+), NOT the raw Rigby NegativeImpulse
+(reflected-hemispherical, ~2.5-3x the incident i+ near the charge -> the suck-in artefact). i-/i+ rises
+with Z and exceeds 1 past Z~1.8, so it is capped at 0.5 of the push (0.5 = top of the empirical
+near-field i-/i+ ~ 0.2-0.5 band). Bodies INSIDE the voxel grid are skipped here and driven by the
+geometry-aware acoustic field instead. Used: ComputeRadialPushImpulseStrength (i+ + i_drag) +
+ComputeRadialSuctionImpulseStrength (capped incident i-); DispatchDirectImpulseToOverlaps (per-body 2-stage gate).
 
 --------------------------------------------------------------------------------
 3.2c Throw model: analytical magnitude x voxel geometry (UFC diffraction + drag)
@@ -408,11 +418,12 @@ linear and a quadratic curve can be calibrated to AGREE AT ONE CHARGE but diverg
 
 FIX (UFC 3-340-02 / Baker total object loading + ANALYTICAL-MAGNITUDE in-grid). The throw MAGNITUDE is the
 SAME calibrated analytical impulse everywhere, so it scales with charge identically in and out of the grid:
-  M_analytical(R) = VelocityGain * (i_diff + i_drag)
+  push(R) = VelocityGain * (i_diff + i_drag)                                  -- ComputeRadialPushImpulseStrength
     i_diff = integral p+ dt              (positive-phase PRESSURE impulse; diffraction; LINEAR in Pso)  -- ML::PositiveImpulse
     i_drag = integral p^2/(rho0*c0^2) dt (DYNAMIC-PRESSURE / drag loading; QUADRATIC in Pso)            -- ML::DynamicPressureImpulse
-  - OUT-OF-GRID (Path B):  throw = M_analytical * ShapeF * radial_dir.
-  - IN-GRID (voxel):       throw = M_analytical * shield * dir, where the voxel field supplies ONLY geometry:
+  M_net(R) = push - min(IncidentNegativeImpulse(Z)*VelocityGain, 0.5*push)      -- net of push and capped suction
+  - OUT-OF-GRID (Path B):  push*ShapeF outward at Ta, then the capped suction inward at Ta+T+ (net = M_net).
+  - IN-GRID (voxel):       throw = M_net * shield * dir, where the voxel field supplies ONLY geometry:
        g      = J_voxel(cell) / maxImp(R)   (the per-cell impulse normalized by the per-radius free-field
                                              envelope maxImp, interpolated at the body's EXACT radius to cancel
                                              the half-cell shell-max bias)
@@ -500,7 +511,7 @@ curves cannot. Files: Voxel/AcousticFDTDSolver, VoxelizeScene, BlastFDTDDriver, 
        J(c) += DragScale*(p*v) + DiffScale*max(p,0)*v_hat   (both along v -> one scalar*v; ~0 behind walls,
                                                              directed along the diffracted wave)
      supplies ONLY geometry: ApplyFieldImpulses normalizes it by the per-radius free-field envelope ->
-     g = J_voxel/maxImp(R), then throw = M_analytical(R) * |g|(clamped, the SHIELDING) along g (the DIFFRACTED
+     g = J_voxel/maxImp(R), then throw = M_net(R) * |g|(clamped, the SHIELDING) along g (the DIFFRACTED
      direction). So magnitude scales correctly with charge (analytical, 3.2c) AND bends/attenuates with
      geometry (voxel). The voxel field's own gain cancels in the normalization. Sources: UFC 3-340-02
      (diffraction + drag object loading); Baker (1973); barrier shielding Isaac/Rigby et al. (2022)
@@ -706,7 +717,7 @@ AD-11 DEBUG-FIRST, NIAGARA-INDEPENDENT verification.
       and reverted -- ~80 persistent text components per Geometry Collection crashed the editor.)
 
 AD-12 HEADLESS AUTOMATION TESTS AS THE PRIMARY REGRESSION GATE.
-      Every step adds at least one test; the suite must stay green (84 today). Tests are
+      Every step adds at least one test; the suite must stay green (87 today). Tests are
       world-free where possible and call the exact production helpers (e.g.
       ComputePathBWaveformPressure, ComputeRadialImpulseStrength, AdvanceBlast) so a
       regression to flat/constant behaviour fails. This was essential when GPU driver crashes blocked
@@ -760,10 +771,11 @@ AD-20 PATH-B THROW AS TWO ARRIVAL IMPULSES, not a per-tick force.
       A blast's positive phase is sub-frame; AddForce(P_signed) per tick integrates it as force x dt,
       under-sampling the brief positive spike and over-sampling the long negative trough -> frame-rate-
       dependent net-inward "suck-in". Replaced by the impulse-momentum model (AD-6): one OUTWARD
-      impulse i+(Z)*VelocityGain at arrival, one INWARD impulse 0.4*i+ at arrival+T+ (the suction /
-      "implosion", kept < i+ so the net is outward). Frame-rate-independent; unifies rigid bodies with
-      the chunk launch. The suction uses a fraction of the incident i+ rather than the raw reflected-
-      basis NegativeImpulse (which is ~8x i+ at Z~1 and would re-create the artefact); see 3.2b.
+      push impulse (i+ + i_drag)*VelocityGain at arrival, one INWARD capped incident-i- impulse at arrival+T+
+      (the suction / "implosion", capped at 0.5*push so the net is outward). Frame-rate-independent; unifies
+      rigid bodies with the chunk launch. The suction is the INCIDENT i- (Teich-tail integral,
+      IncidentNegativeImpulse), not the raw reflected-basis NegativeImpulse (~2.5-3x i+ at Z~1, which would
+      re-create the artefact); see 3.2b.
 
 AD-21 RUNTIME PROBE VIA A PLACEABLE MARKER, RECORDED ON THE WORKER AT FDTD RESOLUTION.
       The reverberation probe samples a user-placed Probe Actor (an actor reference, not a numeric
@@ -902,7 +914,8 @@ AD-34 ONE THROW MODEL ACROSS THE GRID BOUNDARY: ANALYTICAL MAGNITUDE x VOXEL GEO
       mismatched, because the LINEAR voxel field's amplitude spreads ~1/R from a fixed near-field seed and so
       grows FASTER with charge than the empirical model; no constant gain reconciles two different growth
       CURVES (diverged at 150 kg). FINAL DECISION: the in-grid throw takes its MAGNITUDE from the calibrated
-      ANALYTICAL model (M = VelocityGain*(i_diff + i_drag), identical to Path B) and uses the voxel field ONLY
+      ANALYTICAL model (M = the net push - capped suction = VelocityGain*(i_diff + i_drag) minus the capped
+      incident i-, identical to Path B) and uses the voxel field ONLY
       for GEOMETRY -- the diffracted direction + a 0..1 SHIELDING factor (J_voxel normalized by the per-radius
       free-field envelope, interpolated to cancel the shell-max bias). in-grid == out-of-grid at EVERY charge
       BY CONSTRUCTION (an open body -> shield ~ 1), with the field still supplying shielding + diffraction.
@@ -1092,7 +1105,7 @@ PARAMETERS and what each one DOES (and where it enters the physics):
     - Chooses the suction-phase reconstruction in the ComputePathBWaveformPressure helper.
       Cubic (default): Granstrom/Rigby, preserves empirical negative impulse.
       ExtendedFriedlanderTeich: single smooth Teich curve; different suction shape.
-    - NOTE: the LIVE Path B uses arrival IMPULSES (outward i+ then a 0.4*i+
+    - NOTE: the LIVE Path B uses arrival IMPULSES (outward push then a capped incident-i-
       inward suction), not the per-tick waveform -- so this selector currently has no live effect on
       rigid-body motion. It still drives the tested ComputePathBWaveformPressure helper and is kept
       for that + future use.
@@ -1101,9 +1114,9 @@ PARAMETERS and what each one DOES (and where it enters the physics):
     - THE master force/throw calibration constant. It converts blast pressure/impulse (Pa or Pa.s)
       into the engine force/impulse magnitude, absorbing the unmodeled "exposed area / coupling /
       chunk mass" lumped factor.
-    - Path B rigid bodies: outward arrival impulse i+(Z)*VelocityGain, then inward suction impulse
-      0.4*i+(Z)*VelocityGain (two one-shot kicks; AD-20).
-      GC fragments: launch impulse Strength = PositiveImpulse(Z) * VelocityGain.
+    - Path B rigid bodies: outward push impulse (i+ + i_drag)*VelocityGain, then inward suction impulse
+      min(IncidentNegativeImpulse*VelocityGain, 0.5*push) (two one-shot kicks; AD-20).
+      GC fragments: per-chunk launch = push - capped suction, drag-inclusive (always >= 0.5*push).
     - This is the single knob you turn to make pieces fly faster/slower. Its absolute value is
       pinned down against real arena data (Rigby 2014). Profile default 1.0e-4;
       DA_TNT_1kg was set to a larger calibrated value for visible motion.
@@ -1122,8 +1135,8 @@ PARAMETERS and what each one DOES (and where it enters the physics):
 EFFECTIVE-MASS RULE (UExplosionProfile::GetEffectiveTNTMass_kg):
     Custom  -> ChargeMass_kg * CustomRelativeEffectiveness
     preset  -> ChargeMass_kg * RE(ExplosiveType)
-  The solver then applies the 1.8x surface-burst factor at Detonate time if the burst is on/near
-  the ground.
+  Surface bursts then use the dedicated Kingery-Bulmash HEMISPHERICAL curves (real mass), selected by the
+  burst geometry -- not an equivalent-mass factor.
 
 NOTE: the voxel AcousticSolver also reads from the SAME Profile (single source of truth) at
 detonation -- the charge (GetEffectiveTNTMass_kg, for its analytical source) and the damage params
@@ -1183,9 +1196,10 @@ design (sections 1-7) deliberately avoids each.
     per break crashed the editor. Replaced by one aggregate shock-front circle + one-frame per-chunk force
     lines; voxel/pressure debug draws are capped at ~3000 surface-only, one-frame primitives.
 
-  - NET-IMPULSE (i+ minus i-) LAUNCH. No incident-basis negative impulse is available; the only empirical
-    i- (Rigby) is reflected-hemispherical basis and ~8x the incident i+ at Z~1, which would suck bodies in.
-    Launch uses the positive impulse only; the inward "implosion" kick is a fixed fraction of i+ (3.2b).
+  - NET-IMPULSE USING THE RAW REFLECTED i-. Subtracting the Rigby NegativeImpulse (reflected-hemispherical,
+    ~2.5-3x the incident i+ at Z~1) from the incident i+ over-sucks (bodies pulled in). RESOLVED: the throw
+    now subtracts the INCIDENT i- (closed-form Teich-tail integral, IncidentNegativeImpulse), capped at
+    0.5*push so the net stays outward (3.2b / 3.2c).
 
   - PML ACOUSTIC ABSORBER and CONFORMAL/FINITE-VOLUME BOUNDARY FITTING -- parked. The simpler Mur 1st-order
     ABC truncates the grid edge adequately, and Cartesian staircased boundaries (~O(dx)) are accepted (finer
@@ -1240,14 +1254,8 @@ design (sections 1-7) deliberately avoids each.
     one-sided forward jet) cannot be represented by the axisymmetric ellipsoidal source, so the in-grid
     acoustic field stays isotropic for Shaped (the jet still shows in the free-field throw/damage + GC throw).
 
-  - PATH-B SUCTION IS A FRACTION OF i+, NOT THE RAW i-: the only empirical negative impulse (Rigby)
-    is reflected-hemispherical basis and ~8x the incident i+ at Z~1, which would suck bodies in hard.
-    The inward "implosion" impulse therefore uses a fixed SuctionImpulseFraction = 0.4 of the incident
-    i+ (empirical near-to-mid-field i-/i+ ~ 0.2-0.5; Rigby 2014) -- a consistent-basis approximation
-    pending a Z-dependent incident-basis i- (3.2b).
-
-  - NET-IMPULSE LAUNCH rejected (AD-14): no incident-basis negative impulse available; launch uses
-    positive impulse only.
+  - NET-IMPULSE USING THE RAW REFLECTED i- rejected (AD-14): it over-sucks. The throw instead subtracts
+    the INCIDENT i- (IncidentNegativeImpulse), capped at 0.5*push so the net stays outward (3.2b).
 
   - PER-CHUNK DrawDebugString crashes the editor (~80 persistent text components per GC) -- removed;
     use the aggregate shock-front circle + per-chunk force lines instead. (The voxel + pressure
@@ -1296,7 +1304,7 @@ design (sections 1-7) deliberately avoids each.
 
 # 10. VERIFICATION
 
-  - Headless math/solver tests (84, must stay green): see section 5 "BUILD / TOOLCHAIN".
+  - Headless math/solver tests (87, must stay green): see section 5 "BUILD / TOOLCHAIN".
     Tests call the exact production helpers (ComputePathBWaveformPressure, ComputeRadialImpulseStrength,
     ComputeRadialSuctionImpulseStrength, AnalyzeReverberation, AdvanceBlast, the FDTD
     plane-wave/stability/symmetry checks, ...) and assert paper-quoted anchors, monotonicity, sign

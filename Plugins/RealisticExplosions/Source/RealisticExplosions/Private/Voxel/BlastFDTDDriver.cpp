@@ -16,8 +16,8 @@ FPreparedBlastSource PrepareBlastSource(const FBlastSource& Src)
 	const double SrcE = UExplosionMathLibrary::GetChargeSourceElongation(Src.Shape);
 	FPreparedBlastSource P;
 	P.Cell    = Src.Cell;
-	P.Pso     = UExplosionMathLibrary::PeakOverpressure(Z);
-	P.Tplus   = UExplosionMathLibrary::PositiveDuration(Z, Src.ChargeMass_kgTNT);
+	P.Pso     = UExplosionMathLibrary::PeakOverpressure(Z, Src.Geometry);
+	P.Tplus   = UExplosionMathLibrary::PositiveDuration(Z, Src.ChargeMass_kgTNT, Src.Geometry);
 	P.b       = UExplosionMathLibrary::DecayCoefficient(Z, Src.Geometry, EWaveTarget::Incident);
 	P.SigPar  = SigmaBase * FMath::Pow(SrcE,  2.0 / 3.0);
 	P.SigPerp = SigmaBase * FMath::Pow(SrcE, -1.0 / 3.0);

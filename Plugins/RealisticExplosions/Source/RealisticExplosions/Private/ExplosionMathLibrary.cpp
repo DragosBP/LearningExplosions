@@ -169,9 +169,9 @@ double UExplosionMathLibrary::GroundReflectedMass(double W_TNT_kg, bool bIsSurfa
 	// the 1.8 value accounts for energy lost to cratering, dust kick-up, and ground heating.
 	// Use 1.7 for soft ground (sand, grass) if needed.
 	//
-	// APPROXIMATION: this lets the caller reuse the free-air Kinney-Graham formulas for surface
-	// bursts by pre-multiplying the mass. The thesis-accurate path is to set Geometry = Surface
-	// in DecayCoefficient(...) which selects the dedicated Karlos Table 2 hemispherical fit.
+	// LEGACY / Blueprint convenience -- the equivalent free-air mass shortcut. The LIVE solver NO LONGER uses
+	// this: surface bursts now go through the dedicated Kingery-Bulmash HEMISPHERICAL curves at the REAL mass
+	// (PeakOverpressure / PositiveDuration / TimeOfArrival with Geometry = Surface). Kept for quick demos.
 	return bIsSurfaceBurst ? (1.8 * W_TNT_kg) : W_TNT_kg;
 }
 
@@ -303,17 +303,61 @@ double UExplosionMathLibrary::ShockVelocity(double Pso)
 	return c0_mps * FMath::Sqrt(1.0 + ((Gamma + 1.0) / (2.0 * Gamma)) * Ratio);
 }
 
+// Kingery-Bulmash / Swisdak hemispherical polynomial helper (defined below, before PeakOverpressure).
+static double KBPoly(double Z, double C0, double C1, double C2, double C3, double C4, double C5, double C6);
+
 double UExplosionMathLibrary::ArrivalTime(double R_m, double Pso)
 {
 	const double Us = ShockVelocity(Pso);
 	return (Us > 0.0) ? (R_m / Us) : 0.0;
 }
 
+double UExplosionMathLibrary::TimeOfArrival(double R_m, double W_TNT_kg, EBlastGeometry Geometry)
+{
+	if (Geometry == EBlastGeometry::Surface)
+	{
+		// Dedicated hemispherical surface-burst time of arrival (KB / Swisdak 1994), real mass.
+		// poly(Z) is ta/W^(1/3) in ms/kg^(1/3); * W^(1/3) -> ms. Clamped to the fit's valid range [0.06, 40].
+		const double Z = FMath::Clamp(ScaledDistance(R_m, W_TNT_kg), 0.06, 40.0);
+		double ms_per_W13;
+		if (Z <= 1.50) { ms_per_W13 = KBPoly(Z, -0.7604, 1.8058, 0.1257, -0.0437, -0.0310, -0.00669, 0.0); }
+		else           { ms_per_W13 = KBPoly(Z, -0.7137, 1.5732, 0.5561, -0.4213,  0.1054, -0.00929, 0.0); }
+		return ms_per_W13 * FMath::Pow(W_TNT_kg, 1.0 / 3.0) * 1.0e-3;   // ms -> s
+	}
+
+	// FreeAir (spherical): the Rankine-Hugoniot R / Us(Pso) method (identical to the legacy free-air path).
+	return ArrivalTime(R_m, PeakOverpressure(ScaledDistance(R_m, W_TNT_kg)));
+}
+
 // ===== Positive phase =====
 
-double UExplosionMathLibrary::PeakOverpressure(double Z)
+// Kingery-Bulmash / Swisdak (1994) airblast polynomial: value = exp( C0 + C1*ln Z + ... + C6*(ln Z)^6 ),
+// Z = R / W^(1/3) in m/kg^(1/3). Source: Swisdak (1994) "Simplified Kingery Airblast Calculations" (NSWC),
+// fitting Kingery & Bulmash (1984) ARBRL-TR-02555; coefficients per the open-source kingery-bulmash package
+// (github.com/fcento100/kingery-bulmash). Used for the dedicated HEMISPHERICAL surface-burst curves below,
+// which replace the legacy "1.8x equivalent free-air mass" approximation (a surface burst now uses its REAL
+// mass with these curves). Pressure is a function of Z only; impulse/times carry the Hopkinson-Cranz W^(1/3).
+static double KBPoly(double Z, double C0, double C1, double C2, double C3, double C4, double C5, double C6)
 {
-	// Source: Kinney-Graham (1985), quoted verbatim in Kavicky 2020 Eq. (2).
+	const double L = FMath::Loge(Z);   // NATURAL log (ln)
+	return FMath::Exp(C0 + L * (C1 + L * (C2 + L * (C3 + L * (C4 + L * (C5 + L * C6))))));
+}
+
+double UExplosionMathLibrary::PeakOverpressure(double Z, EBlastGeometry Geometry)
+{
+	if (Geometry == EBlastGeometry::Surface)
+	{
+		// Dedicated hemispherical surface-burst incident overpressure (KB / Swisdak 1994), kPa, at the REAL
+		// charge mass. Piecewise in Z, clamped to the fit's valid range [0.2, 198.5].
+		const double Zc = FMath::Clamp(Z, 0.2, 198.5);
+		double kPa;
+		if      (Zc <= 2.9)  { kPa = KBPoly(Zc, 7.2106, -2.1069, -0.3229,  0.1117,  0.0685,   0.0, 0.0); }
+		else if (Zc <= 23.8) { kPa = KBPoly(Zc, 7.5938, -3.0523,  0.40977, 0.0261, -0.01267,  0.0, 0.0); }
+		else                 { kPa = KBPoly(Zc, 6.0536, -1.4066,  0.0,     0.0,     0.0,      0.0, 0.0); }
+		return kPa * 1.0e3;   // kPa -> Pa
+	}
+
+	// FreeAir (spherical): Kinney-Graham (1985), quoted verbatim in Kavicky 2020 Eq. (2).
 	// https://www.dlubal.com/en/support-and-learning/support/formulas/000875
 	// Pso(Z) = P0 * 808 * (1 + (Z/4.5)^2)
 	// / [ sqrt(1+(Z/0.048)^2) * sqrt(1+(Z/0.32)^2) * sqrt(1+(Z/1.35)^2) ]
@@ -324,9 +368,21 @@ double UExplosionMathLibrary::PeakOverpressure(double Z)
 	return P0_Pa * 808.0 * num / (d1 * d2 * d3);
 }
 
-double UExplosionMathLibrary::PositiveDuration(double Z, double W_TNT_kg)
+double UExplosionMathLibrary::PositiveDuration(double Z, double W_TNT_kg, EBlastGeometry Geometry)
 {
-	// Source: Zhou-Wang-Li (2019), equivalent to Kinney-Graham tabulation within 1%.
+	if (Geometry == EBlastGeometry::Surface)
+	{
+		// Dedicated hemispherical surface-burst positive duration (KB / Swisdak 1994), real mass.
+		// poly(Z) is t+/W^(1/3) in ms/kg^(1/3); * W^(1/3) -> ms. Clamped to the fit's valid range [0.2, 40].
+		const double Zc = FMath::Clamp(Z, 0.2, 40.0);
+		double ms_per_W13;
+		if      (Zc <= 1.02) { ms_per_W13 = KBPoly(Zc,  0.5426, 3.2299, -1.5931, -5.9667, -4.0815, -0.9149,  0.0); }
+		else if (Zc <= 2.8)  { ms_per_W13 = KBPoly(Zc,  0.5440, 2.7082, -9.7354, 14.3425, -9.7791,  2.8535,  0.0); }
+		else                 { ms_per_W13 = KBPoly(Zc, -2.4608, 7.1639, -5.6215,  2.2711, -0.44994, 0.03486, 0.0); }
+		return ms_per_W13 * FMath::Pow(W_TNT_kg, 1.0 / 3.0) * 1.0e-3;   // ms -> s
+	}
+
+	// FreeAir (spherical): Zhou-Wang-Li (2019), equivalent to Kinney-Graham tabulation within 1%.
 	// https://www.researchgate.net/publication/347166681_ANALYSIS_OF_MATHEMATICAL_RELATIONS_FOR_CALCULATION_OF_EXPLOSION_WAVE_OVERPRESSURE
 	// t+ / W^(1/3) [ms/kg^(1/3)]
 	// = 980 * (1 + (Z/0.54)^10)
@@ -603,23 +659,48 @@ double UExplosionMathLibrary::NegativePhasePressureCubic(double t, double Pmin_P
 	return -Pmin_Pa * 6.75 * s * FMath::Square(1.0 - s);
 }
 
+// Teich/Rigby negative-phase coefficients (Rigby 2014 Eqs. 8-9), shared by ExtendedFriedlanderTeich and
+// IncidentNegativeImpulse so the waveform and its tail integral never drift. alpha uses CLAMPED Z; the
+// amplification C_r- uses RAW Z (matches the published fits' stated domains).
+static double TeichAlpha(double Z)
+{
+	return 1.5 * FMath::Pow(FMath::Clamp(Z, 0.1, 30.0), -0.38);   // Rigby Eq. 9
+}
+
+static double TeichNegativeFactor(double Z)
+{
+	return (Z > 0.5) ? (1.9 * Z - 0.45) / Z : 1.0;               // Rigby Eq. 8 (C_r-)
+}
+
 double UExplosionMathLibrary::ExtendedFriedlanderTeich(double t, double Pso, double Tplus, double Z)
 {
 	// Source: Teich & Gebbeken (2010), reformulated in Rigby 2014 Eq. 10.
-	// alpha = 1.5 * Z^(-0.38) (Rigby Eq. 9)
-	// C_r- = (1.9*Z - 0.45) / Z (Rigby Eq. 8)
-	// P(t) = scale(t) * (1 - t/T+) * exp(-alpha * t/T+)
-	// scale = Pso for t <= T+, C_r- * Pso for t > T+
+	// P(t) = scale(t) * (1 - t/T+) * exp(-alpha * t/T+); scale = Pso for t <= T+, C_r- * Pso for t > T+.
 	// The (1 - t/T+) factor naturally goes negative for t > T+ -> suction phase.
 	if (t < 0.0 || Tplus <= 0.0)
 	{
 		return 0.0;
 	}
-	const double Zclamped = FMath::Clamp(Z, 0.1, 30.0);
-	const double alpha    = 1.5 * FMath::Pow(Zclamped, -0.38);
-	const double Cr_neg   = (Z > 0.5) ? (1.9 * Z - 0.45) / Z : 1.0;
-	const double scale    = (t <= Tplus) ? Pso : (Cr_neg * Pso);
+	const double alpha  = TeichAlpha(Z);
+	const double Cr_neg = TeichNegativeFactor(Z);
+	const double scale  = (t <= Tplus) ? Pso : (Cr_neg * Pso);
 	return scale * (1.0 - t / Tplus) * FMath::Exp(-alpha * t / Tplus);
+}
+
+double UExplosionMathLibrary::IncidentNegativeImpulse(double Pso, double Tplus, double Z)
+{
+	// Closed-form integral of the Extended Friedlander suction tail over t = T+ -> infinity.
+	// With tau = t/T+, the tail is C_r- * Pso * (1 - tau) * exp(-alpha*tau); integral_1^inf (1-tau) e^(-alpha*tau) dtau
+	// = -e^(-alpha)/alpha^2, so the (positive) magnitude is |i-| = C_r- * Pso * T+ * exp(-alpha) / alpha^2.
+	// Incident basis (rides on the incident Pso, like PositiveImpulse). alpha = TeichAlpha(Z) is always > 0,
+	// so no divide-by-zero. Header note: i-/i+ rises with Z and exceeds 1 past Z ~ 1.8, so callers cap it.
+	if (Pso <= 0.0 || Tplus <= 0.0)
+	{
+		return 0.0;
+	}
+	const double alpha  = TeichAlpha(Z);
+	const double Cr_neg = TeichNegativeFactor(Z);
+	return Cr_neg * Pso * Tplus * FMath::Exp(-alpha) / (alpha * alpha);
 }
 
 // ===== Thermal =====

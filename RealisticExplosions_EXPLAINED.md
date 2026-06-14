@@ -190,7 +190,7 @@ You do not need any of this if you already know UE5. Skip to Part 2.
   - "Building" = compiling the C++ into libraries the editor loads. On this Linux machine we run a
     script "Build.sh" from the terminal (with the editor closed) for any structural code change.
   - AUTOMATION TESTS are small programs that check the math/logic is correct without opening a 3D
-    window. We run them headless (no graphics) and they print a pass/fail tally. The project has 84
+    window. We run them headless (no graphics) and they print a pass/fail tally. The project has 86
     of them; they are the safety net -- if a change breaks the physics, a test goes red.
 
 
@@ -237,7 +237,8 @@ To understand the code you need a mental model of what an explosion actually doe
   - FIREBALL: the glowing ball of hot gas right at the centre. Its radius scales with W^(1/3).
   - REFLECTION: when the wave hits a hard surface it bounces and the reflected pressure can be much
     higher than the incident (because the wall stops the moving air). On the open ground a "surface
-    burst" behaves like a bigger free-air charge (a ~1.8x equivalent-mass shortcut).
+    burst" is modelled with dedicated hemispherical (Kingery-Bulmash) curves at the real charge mass (it reflects
+    roughly like a 2x free-air sphere, but we use the dedicated curves, not a mass shortcut).
   - INJURY: living things are hurt mainly by the overpressure on the body (lung/ear damage). There
     are threshold curves (Bowen) -- below ~35 kPa overpressure injury is minor; ~300 kPa is near
     certainly lethal.
@@ -343,10 +344,10 @@ CHARGE / ENERGY
   WHAT: converts a real charge mass to TNT-equivalent: W = ChargeMass_kg x RE(type).
   USED: by the profile to produce the "W" that feeds everything.
 
-4.3 GroundReflectedMass(W, bIsSurfaceBurst) -> double
+4.3 GroundReflectedMass(W, bIsSurfaceBurst) -> double  [LEGACY -- Blueprint convenience only]
   WHAT: W x 1.8 for a surface burst, else W unchanged.
-  PLAIN: a charge ON the ground reflects off it immediately, behaving like a bigger free-air charge.
-  1.8 (rather than the ideal 2.0) accounts for energy lost to cratering/dust/ground heating.
+  PLAIN: an OLD shortcut -- treat a ground burst as a 1.8x bigger free-air charge. The LIVE solver no longer
+  uses this; surface bursts now use dedicated hemispherical curves at the real charge mass (see 4.8).
   SOURCE: UFC 3-340-02 (US DoD blast design manual).
 
 DIRECTIONAL CHARGE SHAPE (these are LIVE, not placeholders)
@@ -382,6 +383,8 @@ SCALING + FRONT
           / [ sqrt(1+(Z/0.048)^2) x sqrt(1+(Z/0.32)^2) x sqrt(1+(Z/1.35)^2) ]
     where P0 = 101325 Pa (atmospheric). Large near the charge (small Z), falls off with distance.
   SOURCE: Kinney & Graham, "Explosive Shocks in Air" (1985).
+  SURFACE: PeakOverpressure(Z, Surface) uses the dedicated Kingery-Bulmash / Swisdak (1994) HEMISPHERICAL
+  fit instead (real mass, no 1.8x shortcut); PositiveDuration + TimeOfArrival have the same surface option.
   USED: shock-front speed, break timing, waveform height, impulse, damage, the voxel source, VFX
   intensity. The single most-used number.
 
@@ -439,6 +442,15 @@ NEGATIVE (SUCTION) PHASE
   curve reproduces the measured negative impulse (T- = 16 i_neg / (9 |p_min|)).
   SOURCE: Rigby (2014). USED: the negative-phase waveform.
 
+4.18b IncidentNegativeImpulse(Pso, T+, Z) -> double (Pa.s)
+  WHAT: the INCIDENT negative (suction) impulse i- -- the closed-form integral of the Extended Friedlander
+  suction tail (4.21): i- = C_r-(Z) x Pso x T+ x exp(-alpha) / alpha^2.
+  PLAIN: unlike NegativeImpulse above (which is REFLECTED-basis, ~2.5-3x too big to compare with the
+  incident i+), this rides on the same incident Pso as i+, so it can be subtracted from the push to give a
+  real net throw. i-/i+ grows with distance and passes 1 in the far field, so the throw CAPS it at half the
+  push (Part 5.6). SOURCE: Teich & Gebbeken (2010) / Rigby (2014) Eq.10, integrated analytically.
+  USED: the inward "suction" impulse on rigid bodies (Path B) and subtracted from GC chunk launches (Path A2).
+
 WAVEFORMS (pressure vs time)
 4.19 FriedlanderPressure(TimeSinceArrival, Pso, T+, b) -> double (Pa)
   WHAT: the POSITIVE-phase pressure at a given time after the wave arrived:
@@ -477,14 +489,14 @@ per-tick field command -- all throw is now impulse-based (see Part 13 for the re
 
 5.1 STATE IT HOLDS (set at Detonate, updated each tick)
   ActiveProfile (the recipe), DetonationLocation (where), BurstGeometry (free-air or surface),
-  EffectiveCharge_kgTNT (W after type + surface factor), SimTime_s (seconds since detonation),
+  EffectiveCharge_kgTNT (W after type; surface uses hemispherical curves, not a mass factor), SimTime_s (seconds since detonation),
   ShockFrontRadius_m (the integrated front position), bActive (is a blast running), MaxBlastDuration_s
   (when to stop), per-body impulse-stage bookkeeping (which bodies have had their outward/inward kick),
   the sets of Geometry Collections already broken / subscribed, and the cached sibling acoustic
   component.
 
 5.2 Detonate(Profile, WorldLocation, Geometry)
-  Sets up the state above; computes W (with the x1.8 surface factor if on the ground); sets the
+  Sets up the state above; computes W (real mass; surface bursts use dedicated hemispherical curves); sets the
   shock front to start at the fireball radius; finds the sibling acoustic component (so the throw/
   damage paths can defer to it); applies the one-shot DAMAGE (thermal + overpressure, see 5.8-5.9);
   spawns the held Niagara systems (shock shell, ground dust) and the one-shot fireball; caches the
@@ -514,9 +526,10 @@ per-tick field command -- all throw is now impulse-based (see Part 13 for the re
       structure (IsCrumbleTriggered, 5.10), call CrumbleActiveClusters() to shatter it, and queue it
       for a launch on the NEXT tick.
     - At the top of each tick it applies the queued launch as a PER-CHUNK directional kick: each freed
-      chunk flies along ITS OWN outward radial direction (from the blast to that chunk), at a speed of
-      (PositiveImpulse(Z) x VelocityGain / chunk-mass) x charge-shape-factor -- i.e. impulse / mass =
-      velocity (impulse-momentum), made directional. The one-tick delay is essential: applying the
+      chunk flies along ITS OWN outward radial direction (from the blast to that chunk). The speed is the
+      NET impulse / chunk-mass x charge-shape-factor, where NET = the drag-inclusive push (i+ + i_drag) minus
+      the capped incident suction i- (so chunks feel the negative phase too, but always launch outward at
+      >= 50% of the push). Same throw model as Path B (5.6). The one-tick delay is essential: applying the
       kick the same tick as the break misses, because Chaos releases the chunks AFTER the field step
       (a hard-won lesson; see Part 13).
   It also prints an on-screen line and a per-reference-chunk launch-speed readout for tuning.
@@ -526,9 +539,10 @@ per-tick field command -- all throw is now impulse-based (see Part 13 for the re
   search sphere, and give each body TWO one-shot impulses, tracked per body so each fires once:
     - OUTWARD, at the wave's arrival (SimTime >= Ta for that body): magnitude = (diffraction i+(Z) +
       drag i_drag(Z)) x VelocityGain, applied as AddImpulse outward, scaled by the charge-shape factor.
-    - INWARD, at arrival + T+ (the suction phase): magnitude = 0.4 x i+(Z) x VelocityGain, applied as
-      AddImpulse inward. (We use a fixed 0.4 fraction rather than the raw measured negative impulse,
-      which is on a different basis and would over-suck; see Part 13.)
+    - INWARD, at arrival + T+ (the suction phase): magnitude = the INCIDENT negative impulse
+      IncidentNegativeImpulse(Z) x VelocityGain (4.18b), CAPPED at half the outward push so the net throw
+      always stays outward. (The raw measured NegativeImpulse is reflected-basis and would over-suck; the
+      cap also bounds the model's far-field over-estimate.)
   Both impulses are frame-rate-independent (an instant velocity change, not a per-frame force).
   Geometry Collections are skipped here (Path A2 owns them). Bodies INSIDE the voxel grid are skipped
   too, so the geometry-aware acoustic solver drives them instead (Part 9).
@@ -556,8 +570,11 @@ per-tick field command -- all throw is now impulse-based (see Part 13 for the re
     block; the live temporal push uses the waveform helper below).
   - ComputePathBWaveformPressure(R, t, W, geom, model): the full signed Friedlander-then-suction
     pressure at distance R, time t.
-  - ComputeRadialImpulseStrength(R, W, geom, gain): PositiveImpulse(Z) x gain (outward kick strength).
-  - ComputeRadialSuctionImpulseStrength(R, W, geom, gain): 0.4 x that (inward suction strength).
+  - ComputeRadialImpulseStrength(R, W, geom, gain): PositiveImpulse(Z) x gain (the diffraction-only i+ part).
+  - ComputeRadialPushImpulseStrength(R, W, geom, gain): (i+ + i_drag) x gain -- the full outward push (the
+    live outward kick; shared by Path B, the GC launch, and the suction cap).
+  - ComputeRadialSuctionImpulseStrength(R, W, geom, gain): min(IncidentNegativeImpulse(Z) x gain, 0.5 x push)
+    -- the capped incident inward suction strength.
   - ComputeDirectionalChunkLaunchVelocity(ChunkPos, BlastPos, W, geom, gain, mass, shape) -> FVector:
     the per-chunk launch velocity (cm/s) along the chunk's radial direction, scaled by the shape factor.
   - ComputeChunkLaunchSpeed(R, W, geom, gain, mass): impulse / mass = the speed a chunk gets.
@@ -699,8 +716,9 @@ physics SIMULATION of the air itself, on a 3D grid. Here is the idea, built up f
     (proportional to pressure x air-velocity / c). Summed over the whole blast, this gives a per-cell
     impulse field whose DIRECTION is the way the wave actually travelled (bent around walls) and whose
     SIZE encodes how exposed that cube was. We then NORMALIZE it per radius into a 0..1 shielding
-    factor, multiply by the ANALYTICAL throw magnitude (so it scales correctly with charge), and apply
-    ONE impulse per body at the end of the blast. A body behind a wall gets a near-zero shielding
+    factor, multiply by the ANALYTICAL NET throw magnitude (the push minus the capped suction -- the same
+    net the out-of-grid Path B and the GC chunks use, so it scales correctly with charge and stays consistent
+    across the grid boundary), and apply ONE impulse per body at the end of the blast. A body behind a wall gets a near-zero shielding
     factor (shielded); one in a corner gets a larger one (amplified). Why not the raw field size? The
     voxel solver is linear, so its absolute amplitude does not scale with charge the way the real
     blast does -- using it only for geometry (a 0..1 factor) sidesteps that entirely.
@@ -834,8 +852,8 @@ PART 8 -- THE VOXEL SOUND LAYER: CODE, EVERY FUNCTION
     geometry-aware THROW (ApplyFieldImpulses) and DAMAGE (ApplyFieldDamage) ONCE, and report the probe.
   - ApplyFieldImpulses(): the geometry-aware throw (Part 7.10). For each in-grid simulating body
     (Geometry Collections excluded): take the per-cell impulse field's DIRECTION + a per-radius 0..1
-    SHIELDING factor, multiply by the ANALYTICAL throw magnitude (radial + drag impulse x VelocityGain),
-    and apply ONE AddImpulse. Done once at blast end.
+    SHIELDING factor, multiply by the ANALYTICAL NET throw magnitude (the drag-inclusive push minus the
+    capped incident suction -- same net as Path B / the GC chunks), and apply ONE AddImpulse. Done once at blast end.
   - AccumulatePeakOverpressure(): each tick, overlap the grid for damageable actors and remember the
     highest |p| each one experiences.
   - ApplyFieldDamage(): at blast end, for each tracked actor apply blast damage scaled by its peak |p|
@@ -1049,7 +1067,7 @@ PART 10 -- THE UNREAL ENGINE FEATURES WE USE, EXPLAINED
   - DrawDebugSphere/Circle/Line/Box: throwaway shapes for visualizing the physics (shock sphere,
     ground circle, voxel surface, pressure slice, probe). UDataAsset (the profile): an editable
     data-only asset. Level Blueprint: the tiny visual script mapping the F key to Detonate().
-  - Automation Test framework: the 84 headless checks.
+  - Automation Test framework: the 87 headless checks.
 
 10.11 BUILD / TEST TOOLCHAIN
   - Build.sh (terminal, editor closed) compiles the modules after any structural change; Live Coding
@@ -1067,7 +1085,7 @@ PART 11 -- ONE DETONATION, END TO END
    the scene into solid/air cubes.
 2. You press F. The Level Blueprint calls Epicenter.Detonate().
 3. Detonate() ray-casts down to decide free-air vs surface, then:
-   a. The analytical solver: computes W (x1.8 if surface), sets the shock front to the fireball
+   a. The analytical solver: computes W (real mass; surface = hemispherical curves), sets the shock front to the fireball
       radius, applies one-shot thermal + overpressure damage (skipping in-grid actors, directional),
       spawns the Niagara shell/dust/fireball, registers with the subsystem, and starts ticking.
    b. The acoustic solver: (re)reads the charge from the profile, resets its per-run state, joins a
@@ -1097,7 +1115,7 @@ PART 12 -- HOW TO BUILD, RUN, AND VERIFY
   BUILD (after a code change, editor closed):
     /home/dragos/UnrealEngine/Engine/Build/BatchFiles/Linux/Build.sh LearningExplosionsEditor Linux
     Development -Project=".../LearningExplosions.uproject" -WaitMutex -FromMsBuild
-  RUN THE 84 HEADLESS TESTS (no graphics):
+  RUN THE 87 HEADLESS TESTS (no graphics):
     /home/dragos/UnrealEngine/Engine/Binaries/Linux/UnrealEditor ".../LearningExplosions.uproject"
     -ExecCmds="Automation RunTests RealisticExplosions;Quit" -unattended -nopause -nullrhi
     -abslog=/tmp/rx_tests.log

@@ -44,6 +44,53 @@ bool FRX_GroundReflectedMass::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_KBSurfaceBurst_Hemispherical,
+	"RealisticExplosions.Math.Wave.KBSurfaceBurst_Hemispherical", RX_TEST_FLAGS)
+bool FRX_KBSurfaceBurst_Hemispherical::RunTest(const FString&)
+{
+	// Dedicated Kingery-Bulmash / Swisdak (1994) HEMISPHERICAL surface-burst curves at the REAL charge mass,
+	// replacing the legacy 1.8x equivalent-mass approximation. Anchor the published values + cross-check.
+	using M = UExplosionMathLibrary;
+	const EBlastGeometry SURF = EBlastGeometry::Surface;
+	const EBlastGeometry AIR  = EBlastGeometry::FreeAir;
+
+	// Incident overpressure anchors (Pa): exp(C0)*1e3 at Z=1 (ln Z = 0) and a mid-range point at Z=10.
+	TestNearlyEqual(TEXT("surface Pso(Z=1) ~ 1354 kPa"),
+		M::PeakOverpressure(1.0, SURF), 1.3539e6, 1.3539e6 * 0.02);
+	TestNearlyEqual(TEXT("surface Pso(Z=10) ~ 14.9 kPa"),
+		M::PeakOverpressure(10.0, SURF), 1.4885e4, 1.4885e4 * 0.02);
+
+	// Ground enhancement: a surface burst is stronger than free-air at the same Z (no mass scaling needed).
+	TestTrue(TEXT("surface Pso > free-air Pso at Z=2"),
+		M::PeakOverpressure(2.0, SURF) > M::PeakOverpressure(2.0, AIR));
+	TestTrue(TEXT("surface Pso > free-air Pso at Z=5"),
+		M::PeakOverpressure(5.0, SURF) > M::PeakOverpressure(5.0, AIR));
+
+	// Duration + arrival: positive, surface differs from free-air, and FreeAir TimeOfArrival == the legacy
+	// Rankine-Hugoniot path (so free-air behaviour is unchanged).
+	const double Tplus = M::PositiveDuration(1.0, 1.0, SURF);
+	TestNearlyEqual(TEXT("surface T+(Z=1,1kg) ~ 1.72 ms"), Tplus, 1.7205e-3, 1.7205e-3 * 0.02);
+	TestTrue(TEXT("surface duration differs from free-air"),
+		!FMath::IsNearlyEqual(Tplus, M::PositiveDuration(1.0, 1.0, AIR), 1e-9));
+	TestNearlyEqual(TEXT("surface ToA(Z=1,1kg) ~ 0.467 ms"),
+		M::TimeOfArrival(1.0, 1.0, SURF), 4.6748e-4, 4.6748e-4 * 0.02);
+	TestNearlyEqual(TEXT("free-air ToA == legacy R/Us(Pso)"),
+		M::TimeOfArrival(3.0, 2.0, AIR),
+		M::ArrivalTime(3.0, M::PeakOverpressure(M::ScaledDistance(3.0, 2.0))), 1e-12);
+
+	// Cross-model check: the live throw derives the surface impulse via the Friedlander integral of the
+	// surface Pso/T+/b (Karlos hemispherical b is FIT to the KB impulse), so it must match KB's DIRECT
+	// hemispherical impulse fit (exp(5.465) kPa.ms = 236.3 Pa.s at Z=1, 1 kg) within model tolerance.
+	const double Pso1 = M::PeakOverpressure(1.0, SURF);
+	const double Tp1  = M::PositiveDuration(1.0, 1.0, SURF);
+	const double b1   = M::DecayCoefficient(1.0, SURF, EWaveTarget::Incident);
+	const double iFriedlander = M::PositiveImpulse(Pso1, Tp1, b1);   // Pa.s
+	const double iKBDirect    = 236.3;                               // exp(5.465) kPa.ms -> Pa.s (Swisdak hemi)
+	TestTrue(*FString::Printf(TEXT("surface i+ (Friedlander %.1f) ~ KB-direct %.1f Pa.s"), iFriedlander, iKBDirect),
+		FMath::Abs(iFriedlander - iKBDirect) < 0.25 * iKBDirect);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ChargeShapeFactor_Directional,
 	"RealisticExplosions.Math.Charge.ChargeShapeFactor_Directional", RX_TEST_FLAGS)
 bool FRX_ChargeShapeFactor_Directional::RunTest(const FString&)
@@ -628,6 +675,65 @@ bool FRX_ExtendedFriedlander_SignFlip::RunTest(const FString&)
 		UExplosionMathLibrary::ExtendedFriedlanderTeich(2.0 * Tplus, Pso, Tplus, Z) < 0.0);
 	TestTrue(TEXT("Extended P(t<0) clipped to 0"),
 		FMath::IsNearlyZero(UExplosionMathLibrary::ExtendedFriedlanderTeich(-1e-3, Pso, Tplus, Z)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_IncidentNegativeImpulse_Basics,
+	"RealisticExplosions.Math.Wave.IncidentNegativeImpulse_Basics", RX_TEST_FLAGS)
+bool FRX_IncidentNegativeImpulse_Basics::RunTest(const FString&)
+{
+	// Incident negative impulse = closed form C_r-(Z) * Pso * T+ * e^-alpha / alpha^2: positive, linear in
+	// Pso and in T+. Its i-/i+ ratio sits in the incident near-field band at Z=1 and RISES with Z, exceeding
+	// 1 in the far field (the negative phase overtakes the positive) -- exactly why callers cap it.
+	using M = UExplosionMathLibrary;
+	const double Pso = 1.0e6, Tplus = 2.0e-3;
+
+	const double i1 = M::IncidentNegativeImpulse(Pso, Tplus, 1.0);
+	TestTrue(TEXT("incident i- positive"), i1 > 0.0);
+	TestNearlyEqual(TEXT("linear in Pso"),
+		M::IncidentNegativeImpulse(2.0 * Pso, Tplus, 1.0), 2.0 * i1, FMath::Abs(i1) * 1e-9);
+	TestNearlyEqual(TEXT("linear in T+"),
+		M::IncidentNegativeImpulse(Pso, 2.0 * Tplus, 1.0), 2.0 * i1, FMath::Abs(i1) * 1e-9);
+	TestEqual(TEXT("Pso<=0 -> 0"),   M::IncidentNegativeImpulse(0.0, Tplus, 1.0), 0.0);
+	TestEqual(TEXT("Tplus<=0 -> 0"), M::IncidentNegativeImpulse(Pso, 0.0,  1.0), 0.0);
+
+	// At fixed amplitude, i- GROWS with Z (C_r- rises toward 1.9 and the slower far-field decay fattens the
+	// tail). This rising negative-phase trend -- versus the sharp near-field positive lobe -- is exactly why
+	// the live throw caps the suction at a fraction of the push (see the Path B / chunk-launch solver tests).
+	const double iZ2 = M::IncidentNegativeImpulse(Pso, Tplus, 2.0);
+	const double iZ3 = M::IncidentNegativeImpulse(Pso, Tplus, 3.0);
+	TestTrue(*FString::Printf(TEXT("i- grows with Z (%.3g < %.3g < %.3g)"), i1, iZ2, iZ3),
+		i1 < iZ2 && iZ2 < iZ3);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_IncidentNegativeImpulse_ClosedFormVsNumerical,
+	"RealisticExplosions.Math.Wave.IncidentNegativeImpulse_ClosedFormVsNumerical", RX_TEST_FLAGS)
+bool FRX_IncidentNegativeImpulse_ClosedFormVsNumerical::RunTest(const FString&)
+{
+	// The closed form must equal the actual integral of the Extended Friedlander suction tail (t = T+ -> inf).
+	// Compare to a fine trapezoid integral over [T+, 16 T+] (the exp tail is < 1e-6 past that for all Z here).
+	using M = UExplosionMathLibrary;
+	const double Pso = 1.0e6, Tplus = 2.0e-3;
+
+	for (double Z : { 0.5, 1.0, 2.0, 5.0 })
+	{
+		const double ClosedForm = M::IncidentNegativeImpulse(Pso, Tplus, Z);
+		const int32 N = 20000;
+		const double tStart = Tplus, tEnd = 16.0 * Tplus;
+		double NumNeg = 0.0;
+		for (int32 i = 0; i < N; ++i)
+		{
+			const double ta = tStart + (tEnd - tStart) * i / N;
+			const double tb = tStart + (tEnd - tStart) * (i + 1) / N;
+			const double Pa = M::ExtendedFriedlanderTeich(ta, Pso, Tplus, Z);
+			const double Pb = M::ExtendedFriedlanderTeich(tb, Pso, Tplus, Z);
+			NumNeg += 0.5 * (Pa + Pb) * (tb - ta);   // negative (suction) area
+		}
+		const double NumMag = -NumNeg;   // magnitude of the suction impulse
+		TestNearlyEqual(*FString::Printf(TEXT("closed form == numerical tail at Z=%g"), Z),
+			ClosedForm, NumMag, FMath::Abs(ClosedForm) * 0.01);
+	}
 	return true;
 }
 
