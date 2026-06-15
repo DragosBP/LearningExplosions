@@ -515,124 +515,6 @@ double UExplosionMathLibrary::DynamicPressureImpulse(double Pso, double Tplus, d
 	return (h / 3.0) * Sum / Stiffness;
 }
 
-double UExplosionMathLibrary::DecayCoefficientFromImpulse(double Pso, double Tplus, double Iplus)
-{
-	// Source: Karlos 2016 Eq. 2 / Rigby 2014 Eq. 6 (same form), solved iteratively for b.
-	// i+ = Pso * T+ * (b - 1 + exp(-b) ) / b^2
-	// Equivalent to (1/b - (1 - exp(-b))/b^2). Bisection on b in [0.01, 20] since this is the
-	// physically meaningful range; 50 iterations gives well below 1e-9 precision.
-	if (Pso <= 0.0 || Tplus <= 0.0 || Iplus <= 0.0)
-	{
-		return 0.0;
-	}
-	// Rectangular bound: i+ <= Pso * T+ (the area under a constant-Pso step over [0, T+]).
-	// In the limit b -> 0, the ratio (b - 1 + exp(-b))/b^2 -> 1/2 (the triangular limit).
-	// So practical i+ / (Pso * T+) <= 0.5; values above that have no real-valued b.
-	const double Target = Iplus / (Pso * Tplus);
-	if (Target >= 0.5 || Target <= 0.0)
-	{
-		return 0.0;
-	}
-
-	// f(b) = (b - 1 + exp(-b)) / b^2 is monotonically DECREASING in b for b > 0,
-	// going from 0.5 at b=0 to 0 at b=infinity. So bisection just inverts that.
-	auto F = [](double b) -> double
-	{
-		return (b - 1.0 + FMath::Exp(-b)) / (b * b);
-	};
-
-	double Lo = 0.01;   // f(Lo) ~ 0.4983
-	double Hi = 20.0;   // f(Hi) ~ 0.0475
-	for (int Iter = 0; Iter < 50; ++Iter)
-	{
-		const double Mid = 0.5 * (Lo + Hi);
-		const double FMid = F(Mid);
-		if (FMid > Target)
-		{
-			Lo = Mid;  // need larger b to decrease f
-		}
-		else
-		{
-			Hi = Mid;
-		}
-		if ((Hi - Lo) < 1.0e-9)
-		{
-			break;
-		}
-	}
-	return 0.5 * (Lo + Hi);
-}
-
-// ===== Empirical negative-phase parameters (Rigby 2014, reflected hemispherical data) =====
-// Note: these piecewise relations come from reflected-hemispherical data. We accept them as the
-// best-available open-literature fit for incident-spherical too, because the cubic SHAPE
-// generalises across geometries even if absolute scale factors differ slightly.
-// https://journals.sagepub.com/doi/pdf/10.1260/2041-4196.5.1.1
-
-double UExplosionMathLibrary::PeakUnderpressure(double Z)
-{
-	// Source: Rigby 2014 Eq. 3 piecewise (returned in Pa, magnitude only).
-	Z = FMath::Clamp(Z, 0.071, 37.6);
-	double kPa;
-	if (Z <= 0.668)
-	{
-		kPa = 101.0;
-	}
-	else if (Z <= 1.27)
-	{
-		kPa = -32.9 * Z * Z + 13.0 * Z + 106.0;
-	}
-	else if (Z <= 2.78)
-	{
-		kPa = 93.0 * FMath::Pow(Z, -1.22);
-	}
-	else
-	{
-		kPa = 73.0 * FMath::Pow(Z, -0.978);
-	}
-	return kPa * 1.0e3;  // kPa -> Pa
-}
-
-double UExplosionMathLibrary::NegativeImpulse(double Z, double W_TNT_kg)
-{
-	// Source: Rigby 2014 Eq. 4 piecewise. Paper gives i_r-(Z)/W^(1/3) in kPa.ms.
-	// https://journals.sagepub.com/doi/pdf/10.1260/2041-4196.5.1.1
-	Z = FMath::Clamp(Z, 0.071, 37.6);
-	double i_per_W13_kPa_ms;
-	if (Z <= 0.580)
-	{
-		i_per_W13_kPa_ms = -724.0 * Z * Z + 445.0 * Z + 553.0;
-	}
-	else if (Z <= 1.19)
-	{
-		i_per_W13_kPa_ms = 11.4 * Z * Z - 315.0 * Z + 752.0;
-	}
-	else if (Z <= 5.25)
-	{
-		i_per_W13_kPa_ms = 462.0 * FMath::Pow(Z, -0.880);
-	}
-	else
-	{
-		i_per_W13_kPa_ms = 434.0 * FMath::Pow(Z, -0.842);
-	}
-	const double i_kPa_ms = i_per_W13_kPa_ms * FMath::Pow(W_TNT_kg, 1.0 / 3.0);
-	// kPa.ms -> Pa.s : *1e3 (kPa -> Pa) * *1e-3 (ms -> s) = *1.0 (kept explicit for clarity)
-	return i_kPa_ms;
-}
-
-double UExplosionMathLibrary::NegativeDuration(double Z, double W_TNT_kg)
-{
-	// Source: Rigby 2014 -- derived so cubic-lobe integral matches empirical negative impulse.
-	// T- = 16 * i_r- / (9 * |p_r,min|)
-	const double Pmin = PeakUnderpressure(Z);
-	if (Pmin <= 0.0)
-	{
-		return 0.0;
-	}
-	const double Iminus = NegativeImpulse(Z, W_TNT_kg);
-	return (16.0 * Iminus) / (9.0 * Pmin);
-}
-
 // ===== Waveform reconstruction =====
 
 double UExplosionMathLibrary::FriedlanderPressure(double t, double Pso, double Tplus, double b)
@@ -646,22 +528,9 @@ double UExplosionMathLibrary::FriedlanderPressure(double t, double Pso, double T
 	return Pso * (1.0 - Tau) * FMath::Exp(-b * Tau);
 }
 
-double UExplosionMathLibrary::NegativePhasePressureCubic(double t, double Pmin_Pa, double Tminus)
-{
-	// Source: Granstrom / Rigby 2014 Eq. 12.
-	// P(s) = -Pmin * 6.75 * s * (1-s)^2, s = t / Tminus in [0,1]
-	// Peaks at s = 1/3 with value -Pmin. Pmin must be the positive |p_r,min| value.
-	if (t < 0.0 || t > Tminus || Tminus <= 0.0)
-	{
-		return 0.0;
-	}
-	const double s = t / Tminus;
-	return -Pmin_Pa * 6.75 * s * FMath::Square(1.0 - s);
-}
-
-// Teich/Rigby negative-phase coefficients (Rigby 2014 Eqs. 8-9), shared by ExtendedFriedlanderTeich and
-// IncidentNegativeImpulse so the waveform and its tail integral never drift. alpha uses CLAMPED Z; the
-// amplification C_r- uses RAW Z (matches the published fits' stated domains).
+// Teich/Rigby negative-phase coefficients (Rigby 2014 Eqs. 8-9), used by IncidentNegativeImpulse (the
+// closed-form suction-tail integral). alpha uses CLAMPED Z; the amplification C_r- uses RAW Z
+// (matches the published fits' stated domains).
 static double TeichAlpha(double Z)
 {
 	return 1.5 * FMath::Pow(FMath::Clamp(Z, 0.1, 30.0), -0.38);   // Rigby Eq. 9
@@ -670,21 +539,6 @@ static double TeichAlpha(double Z)
 static double TeichNegativeFactor(double Z)
 {
 	return (Z > 0.5) ? (1.9 * Z - 0.45) / Z : 1.0;               // Rigby Eq. 8 (C_r-)
-}
-
-double UExplosionMathLibrary::ExtendedFriedlanderTeich(double t, double Pso, double Tplus, double Z)
-{
-	// Source: Teich & Gebbeken (2010), reformulated in Rigby 2014 Eq. 10.
-	// P(t) = scale(t) * (1 - t/T+) * exp(-alpha * t/T+); scale = Pso for t <= T+, C_r- * Pso for t > T+.
-	// The (1 - t/T+) factor naturally goes negative for t > T+ -> suction phase.
-	if (t < 0.0 || Tplus <= 0.0)
-	{
-		return 0.0;
-	}
-	const double alpha  = TeichAlpha(Z);
-	const double Cr_neg = TeichNegativeFactor(Z);
-	const double scale  = (t <= Tplus) ? Pso : (Cr_neg * Pso);
-	return scale * (1.0 - t / Tplus) * FMath::Exp(-alpha * t / Tplus);
 }
 
 double UExplosionMathLibrary::IncidentNegativeImpulse(double Pso, double Tplus, double Z)

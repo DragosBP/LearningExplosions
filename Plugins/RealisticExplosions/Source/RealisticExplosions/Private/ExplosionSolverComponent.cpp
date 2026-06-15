@@ -421,56 +421,10 @@ double UExplosionSolverComponent::ComputePathBImpulseMagnitude(
 	// driven far harder than far ones. Kinney-Graham Pso(Z), Z = Hopkinson-Cranz scaled distance.
 	// Retained as a tested building block (the spatial-only milestone). The LIVE Path B uses the two-impulse
 	// model: ComputeRadialPushImpulseStrength outward at arrival, then the capped ComputeRadialSuction-
-	// ImpulseStrength inward after T+. (ComputePathBWaveformPressure is the signed waveform, used by tests.)
+	// ImpulseStrength inward after T+.
 	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
 	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z);
 	return Pso * VelocityGain * TimeFalloff;
-}
-
-double UExplosionSolverComponent::ComputePathBWaveformPressure(
-	double Distance_m, double TimeSinceDetonation_s, double ChargeMass_kgTNT,
-	EBlastGeometry Geometry, EBlastNegativePhaseModel Model)
-{
-	// the full per-body blast pressure signature, sampled at this body's own
-	// arrival time. INCIDENT wave: the Karlos R1 reflected polynomial is unstable for Z < 2, but the
-	// incident branch is well-conditioned (memory project-karlos-r1-reflected-instability).
-	if (Distance_m <= 0.0 || ChargeMass_kgTNT <= 0.0)
-	{
-		return 0.0;
-	}
-
-	const double Z   = UExplosionMathLibrary::ScaledDistance(Distance_m, ChargeMass_kgTNT);
-	const double Pso = UExplosionMathLibrary::PeakOverpressure(Z, Geometry);
-	const double Ta  = UExplosionMathLibrary::TimeOfArrival(Distance_m, ChargeMass_kgTNT, Geometry);
-	const double Tau = TimeSinceDetonation_s - Ta;   // time since the front reached this body
-	if (Tau < 0.0)
-	{
-		return 0.0;   // wave has not arrived here yet
-	}
-
-	const double Tplus = UExplosionMathLibrary::PositiveDuration(Z, ChargeMass_kgTNT, Geometry);
-
-	if (Model == EBlastNegativePhaseModel::ExtendedFriedlanderTeich)
-	{
-		// Single smooth curve spans both phases (naturally negative past T+).
-		return UExplosionMathLibrary::ExtendedFriedlanderTeich(Tau, Pso, Tplus, Z);
-	}
-
-	// Cubic (default): Friedlander positive lobe, then the Granstrom/Rigby cubic suction lobe.
-	if (Tau <= Tplus)
-	{
-		const double b = UExplosionMathLibrary::DecayCoefficient(Z, Geometry, EWaveTarget::Incident);
-		return UExplosionMathLibrary::FriedlanderPressure(Tau, Pso, Tplus, b);
-	}
-
-	const double TAfter = Tau - Tplus;
-	const double Tminus = UExplosionMathLibrary::NegativeDuration(Z, ChargeMass_kgTNT);
-	if (TAfter > Tminus)
-	{
-		return 0.0;   // negative phase complete -> wave has fully passed this body
-	}
-	const double Pmin = UExplosionMathLibrary::PeakUnderpressure(Z);
-	return UExplosionMathLibrary::NegativePhasePressureCubic(TAfter, Pmin, Tminus);
 }
 
 double UExplosionSolverComponent::ComputeRadialImpulseStrength(

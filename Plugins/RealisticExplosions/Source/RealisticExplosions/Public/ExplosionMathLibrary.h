@@ -49,9 +49,10 @@ public:
 	 * the result through the normal free-air Kinney-Graham formulas to approximate ground-burst
 	 * Pso and t+ without separate hemispherical equations.
 	 *
-	 * NOTE: LEGACY shortcut, NOT used by the live solver. Surface bursts now use the dedicated
-	 * Kingery-Bulmash HEMISPHERICAL curves at the real charge mass (PeakOverpressure / PositiveDuration /
-	 * TimeOfArrival with EBlastGeometry::Surface). Kept as a quick-demo / Blueprint convenience.
+	 * NOTE: [DORMANT -- no runtime caller; tests only.] LEGACY shortcut, NOT used by the live solver.
+	 * Surface bursts now use the dedicated Kingery-Bulmash HEMISPHERICAL curves at the real charge mass
+	 * (PeakOverpressure / PositiveDuration / TimeOfArrival with EBlastGeometry::Surface). Kept as a
+	 * quick-demo / Blueprint convenience.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Charge",
 			  meta = (DisplayName = "Ground Reflected Equivalent Mass (1.8x shortcut)"))
@@ -119,7 +120,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave")
 	static double ShockVelocity(double PeakOverpressure_Pa);
 
-	/** Time for the shock front to reach distance R from detonation (Rankine-Hugoniot R / Us(Pso)). */
+	/**
+	 * [DORMANT -- no runtime caller; tests only.] Superseded by TimeOfArrival (geometry-aware); the
+	 * live solver calls that one. Time for the shock front to reach distance R from detonation
+	 * (Rankine-Hugoniot R / Us(Pso)).
+	 */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave")
 	static double ArrivalTime(double Distance_m, double PeakOverpressure_Pa);
 
@@ -165,22 +170,6 @@ public:
 								   EBlastGeometry Geometry = EBlastGeometry::FreeAir,
 								   EWaveTarget    Target    = EWaveTarget::Incident);
 
-	/**
-	 * Alternative path to b: invert the Karlos Eq. 2 / Rigby Eq. 6 impulse relation iteratively.
-	 *
-	 *     i+ = Pso * T+ * (b - 1 + exp(-b) ) / b^2
-	 *
-	 * Given any consistent (Pso, T+, i+) triplet, solve for b such that the Friedlander positive
-	 * lobe integrates exactly to the supplied i+. More flexible than the Karlos polynomial fit
-	 * because it works for any source of empirical (Pso, T+, i+) (e.g., Kingery-Bulmash, Sadovsky,
-	 * arena trials). Bisection on b in [0.01, 20]; 30 iterations gives 1e-7 precision.
-	 *
-	 * Returns 0 if the inputs are inconsistent (e.g. i+ exceeds the rectangular bound Pso*T+).
-	 */
-	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Decay Coefficient b (Iterative from Impulse)"))
-	static double DecayCoefficientFromImpulse(double Pso_Pa, double PositiveDuration_s, double PositiveImpulse_PaS);
-
 	/** Analytic integral of Friedlander positive phase: i+ = Pso * T+ * (1/b - (1 - exp(-b))/b^2). */
 	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
 			  meta = (DisplayName = "Positive Phase Impulse"))
@@ -199,23 +188,6 @@ public:
 			  meta = (DisplayName = "Dynamic Pressure (Drag) Impulse"))
 	static double DynamicPressureImpulse(double Pso_Pa, double PositiveDuration_s, double b);
 
-	// ===== Empirical negative-phase parameters (Rigby 2014) =====
-
-	/** Empirical peak underpressure |p_r,min|(Z) in Pa. Source: Rigby 2014 Eq. 3 piecewise. */
-	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Peak Underpressure (Rigby)"))
-	static double PeakUnderpressure(double Z);
-
-	/** Empirical negative impulse i_r-(Z, W) in Pa.s. Source: Rigby 2014 Eq. 4 piecewise. */
-	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Negative Phase Impulse (Rigby)"))
-	static double NegativeImpulse(double Z, double ChargeMass_kgTNT);
-
-	/** Negative-phase duration T- in seconds, derived to preserve impulse: T- = 16*i_r- / (9*|p_r,min|). */
-	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Negative Phase Duration"))
-	static double NegativeDuration(double Z, double ChargeMass_kgTNT);
-
 	// ===== Waveform reconstruction =====
 
 	/**
@@ -228,37 +200,11 @@ public:
 		double TimeSinceArrival_s, double Pso_Pa, double PositiveDuration_s, double b);
 
 	/**
-	 * Cubic negative phase (Granstrom/Rigby Eq. 12). Default model.
-	 * P(s) = -PeakUnderpressure * 6.75 * s * (1-s)^2, s = TimeAfterPositiveEnd / NegativeDuration in [0,1].
-	 * Pair with NegativeDuration() so the lobe integral matches empirical impulse.
-	 */
-	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Negative Phase Pressure (Cubic)"))
-	static double NegativePhasePressureCubic(
-		double TimeAfterPositiveEnd_s, double PeakUnderpressure_Pa, double NegativeDuration_s);
-
-	/**
-	 * Extended Friedlander (Teich-Gebbeken / Rigby 2014 Eq. 10): single closed-form curve for all t >= 0
-	 * including the suction tail. Uses alpha(Z) (Rigby Eq. 9) for both phases and amplifies the
-	 * t > T+ region by C_r-(Z) (Rigby Eq. 8) to better match empirical peak underpressure.
-	 *
-	 * For 0 <= t <= T+: P = Pso * (1 - t/T+) * exp(-alpha * t/T+)
-	 * For t > T+: P = C_r- * Pso * (1 - t/T+) * exp(-alpha * t/T+) (naturally negative)
-	 *
-	 * Does NOT preserve empirical negative impulse exactly; do not pair with NegativeDuration().
-	 * Natural cutoff is wherever the curve approaches zero (t ~ 4..5 T+).
-	 */
-	UFUNCTION(BlueprintPure, Category = "Realistic Explosions|Math|Wave",
-			  meta = (DisplayName = "Extended Friedlander Pressure (Teich)"))
-	static double ExtendedFriedlanderTeich(
-		double TimeSinceArrival_s, double Pso_Pa, double PositiveDuration_s, double Z);
-
-	/**
-	 * Incident negative-phase specific impulse i- in Pa.s, as the closed-form integral of the Extended
-	 * Friedlander suction tail (t = T+ -> infinity): i- = C_r-(Z) * Pso * T+ * exp(-alpha) / alpha^2,
-	 * with alpha(Z) and C_r-(Z) the same Teich coefficients used by ExtendedFriedlanderTeich. Because it
+	 * Incident negative-phase specific impulse i- in Pa.s, as the closed-form integral of the Extended-
+	 * Friedlander (Teich) suction tail (t = T+ -> infinity): i- = C_r-(Z) * Pso * T+ * exp(-alpha) / alpha^2,
+	 * with alpha(Z) and C_r-(Z) the Teich/Rigby coefficients (Rigby 2014 Eqs. 8-9). Because it
 	 * rides on the INCIDENT Kinney-Graham Pso it is on the same basis as PositiveImpulse / DynamicPressureImpulse
-	 * (unlike NegativeImpulse, which is reflected-hemispherical and ~2.5-3x the incident i+ near the charge).
+	 * (unlike the raw REFLECTED-hemispherical i-, which is ~2.5-3x the incident i+ near the charge).
 	 * NOTE: i-/i+ rises with Z and exceeds 1 beyond Z ~ 1.8 (real far-field rise + Friedlander-tail inflation
 	 * when alpha < 1), so callers cap it for a net-outward throw. Source: Teich & Gebbeken (2010); Rigby 2014 Eq. 10.
 	 */

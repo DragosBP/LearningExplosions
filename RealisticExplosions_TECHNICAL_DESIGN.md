@@ -255,7 +255,9 @@ Key scaling variable used by almost every formula:
 
 (E) ARRIVAL TIME
     Ta = R / Us(Pso)
-    Used: GC crumble timing (Path A2), Path B temporal waveform, radial impulse, the acoustic source.
+    Live impl: TimeOfArrival (geometry-aware). The bare ML::ArrivalTime(R, Pso) helper is DORMANT
+    (tests only). Used (via TimeOfArrival): GC crumble timing (Path A2), the radial-impulse arrival
+    gate, the acoustic source. (The Path B temporal waveform that also consumed it is now dormant.)
 
 (F) PEAK SIDE-ON OVERPRESSURE (Kinney-Graham)
     Pso(Z) = P0 * 808 * (1 + (Z/4.5)^2)
@@ -280,11 +282,12 @@ Key scaling variable used by almost every formula:
     wave acts on free-flying chunks, not a reflecting surface), which also avoids the known
     R1-Reflected numerical instability (see section 9).
 
-(I) DECAY COEFFICIENT FROM IMPULSE (iterative inverse)
+(I) DECAY COEFFICIENT FROM IMPULSE (iterative inverse)  [REMOVED FROM CODE -- tombstone kept so the
+    (J)..(R) lettering and the (P2)->(P) cross-reference stay stable]
     Solve i+ = Pso*T+*(b-1+exp(-b))/b^2 for b by bisection on [0.01, 20].
     Source: Karlos 2016 Eq. 2 / Rigby 2014 Eq. 6.
-    Used: numerically-stable fallback for the unstable Karlos R1-Reflected branch; calibration and
-    Kingery-Bulmash cross-check. Not currently called by the live solver.
+    Was: a numerically-stable fallback for the unstable Karlos R1-Reflected branch; never on the live
+    hot path, so ML::DecayCoefficientFromImpulse was deleted. The live decay coefficient is (H).
 
 (J) POSITIVE-PHASE IMPULSE
     i+ = Pso * T+ * ( 1/b - (1 - exp(-b))/b^2 )
@@ -292,45 +295,47 @@ Key scaling variable used by almost every formula:
     Used: GC fragment-launch impulse strength (Strength = i+ * VelocityGain);
     calibration anchor.
 
-(K) PEAK UNDERPRESSURE |p_r,min|(Z)  (suction-phase amplitude, piecewise)
+(K) PEAK UNDERPRESSURE |p_r,min|(Z)  (suction-phase amplitude, piecewise)  [REMOVED FROM CODE -- fed the retired per-tick waveform; see 3.2b]
     101 kPa                       for 0.071 < Z <= 0.668
     -32.9*Z^2 + 13.0*Z + 106 kPa  for 0.668 < Z <= 1.27
     93.0 * Z^(-1.22) kPa          for 1.27  < Z <= 2.78
     73.0 * Z^(-0.978) kPa         for 2.78  < Z <= 37.6
     Source: Rigby et al. (2014) Eq. 3 (reflected-hemispherical data, used as best-available fit).
-    Used: cubic negative-phase pressure + NegativeDuration.
+    Was used by: the cubic negative-phase pressure + NegativeDuration (all removed with the waveform).
 
-(L) NEGATIVE-PHASE IMPULSE i_r-(Z, W)  (piecewise, * W^(1/3))
+(L) NEGATIVE-PHASE IMPULSE i_r-(Z, W)  (piecewise, * W^(1/3))  [REMOVED FROM CODE -- fed the retired per-tick waveform; see 3.2b]
     -724*Z^2 + 445*Z + 553        for 0.071 < Z <= 0.580
     11.4*Z^2 - 315*Z + 752        for 0.580 < Z <= 1.19
     462 * Z^(-0.880)              for 1.19  < Z <= 5.25
     434 * Z^(-0.842)              for 5.25  < Z <= 37.6   (units kPa.ms/kg^(1/3) -> Pa.s after *W^(1/3))
     Source: Rigby et al. (2014) Eq. 4.
-    Used: NegativeDuration. NOTE: it is REFLECTED-basis data; subtracting it from the INCIDENT i+
-    is invalid, so the throw's suction uses the incident-basis IncidentNegativeImpulse (P2) instead.
+    Was used by: NegativeDuration (removed). NOTE: it is REFLECTED-basis data; subtracting it from the
+    INCIDENT i+ is invalid, which is why the live throw's suction uses the incident-basis IncidentNegativeImpulse (P2).
 
-(M) NEGATIVE-PHASE DURATION
+(M) NEGATIVE-PHASE DURATION  [REMOVED FROM CODE -- fed the retired per-tick waveform; see 3.2b]
     T- = 16 * i_r- / (9 * |p_r,min|)
     Source: Rigby (2014) -- chosen so the cubic lobe integral reproduces the empirical i_r-.
-    Used: cubic negative-phase pressure.
+    Was used by: the cubic negative-phase pressure (removed).
 
-(N) MODIFIED FRIEDLANDER (positive lobe)
+(N) MODIFIED FRIEDLANDER (positive lobe)  [LIVE]
     P(t) = Pso * (1 - tau) * exp(-b * tau),   tau = t/T+,   0 outside [0, T+]
     Source: Karlos 2016 Eq. 1.
-    Used: Path B temporal waveform (positive); the acoustic FDTD source injection.
+    Used: the acoustic FDTD source injection (LIVE) -- FriedlanderPressure stays live here. (It also
+    fed the Path B temporal waveform, now removed.)
 
-(O) CUBIC NEGATIVE PHASE (default suction model)
+(O) CUBIC NEGATIVE PHASE (former default suction model)  [REMOVED FROM CODE -- retired per-tick waveform; see 3.2b]
     P(s) = -|p_r,min| * 6.75 * s * (1-s)^2,   s = t/T-,   peaks -|p_r,min| at s = 1/3
     Source: Granstrom / Rigby (2014) Eq. 12 (used in ConWep/SBEDS).
-    Used: Path B temporal waveform (negative lobe, default model). Preserves empirical i_r-.
+    Was used by: the Path B temporal waveform (negative lobe, former default model), now removed.
 
-(P) EXTENDED FRIEDLANDER (alternative suction model, Teich)
-    alpha = 1.5 * Z^(-0.38)           (Rigby Eq. 9)
-    C_r-  = (1.9*Z - 0.45) / Z        (Rigby Eq. 8)
+(P) EXTENDED FRIEDLANDER (Teich suction curve)  [standalone ExtendedFriedlanderTeich() REMOVED -- formulas
+    RETAINED below as the integrand of the live (P2); the alpha/C_r- helpers are still computed for (P2)]
+    alpha = 1.5 * Z^(-0.38)           (Rigby Eq. 9)   -- ML::TeichAlpha (LIVE)
+    C_r-  = (1.9*Z - 0.45) / Z        (Rigby Eq. 8)   -- ML::TeichNegativeFactor (LIVE)
     P(t)  = scale * (1 - t/T+) * exp(-alpha * t/T+),  scale = Pso (t<=T+) or C_r-*Pso (t>T+)
     Source: Teich & Gebbeken (2010), reformulated in Rigby (2014) Eq. 10.
-    Used: Path B temporal waveform (alternative negative model, selectable per profile). One smooth
-    curve for both phases; does NOT preserve empirical i_r-.
+    Was used by: the Path B temporal waveform (removed). The curve now lives only as the analytic
+    integrand whose closed-form tail integral is (P2) IncidentNegativeImpulse (LIVE).
 
 (P2) INCIDENT NEGATIVE IMPULSE i-(Z) -- closed-form integral of the (P) suction tail (t = T+ -> inf):
     i- = C_r-(Z) * Pso * T+ * exp(-alpha) / alpha^2     (alpha, C_r- as in (P))
@@ -407,6 +412,23 @@ near-field i-/i+ ~ 0.2-0.5 band). Bodies INSIDE the voxel grid are skipped here 
 geometry-aware acoustic field instead. Used: ComputeRadialPushImpulseStrength (i+ + i_drag) +
 ComputeRadialSuctionImpulseStrength (capped incident i-); DispatchDirectImpulseToOverlaps (per-body 2-stage gate).
 
+CONSEQUENCE -- the per-tick signed-waveform cluster was REMOVED (it had no runtime caller; the impulse
+throw above replaced it). Deleted: ComputePathBWaveformPressure and everything it sampled --
+NegativeImpulse, NegativeDuration, NegativePhasePressureCubic (O), ExtendedFriedlanderTeich (P),
+PeakUnderpressure (K), plus the ExplosionProfile::NegativePhaseModel editor selector (which had no effect
+on the impulse-based throw). The EBlastNegativePhaseModel enum TYPE is retained (now unused). They WERE
+the live Path B throw (per-tick
+AddForce on the sampled curve) at an earlier milestone, then were retained as test-only reference and
+finally removed. The negative phase itself is NOT lost: it lives on as the IMPULSE IncidentNegativeImpulse
+(P2) -- the closed-form integral of the same Teich suction tail -- applied as the capped inward kick.
+Physical-accuracy note: for rigid-body throw the impulse IS the exact quantity (dv = integral F dt / m);
+the retired per-tick force was a coarser, frame-rate-dependent, mis-weighted approximation of that same
+integral. The removed form gave up only the time-resolved SHAPE (two discrete kicks vs a continuous
+push-then-pull), invisible at game scale. KEPT LIVE: i+/i_drag (PositiveImpulse/DynamicPressureImpulse),
+FriedlanderPressure/DecayCoefficient (the acoustic-field source), and TeichAlpha/TeichNegativeFactor (the
+alpha/C_r- coefficients (P2) still needs). The ClosedFormVsNumerical test inlines the Teich curve to keep
+validating (P2). Removed 7 unit tests (86 -> 79).
+
 --------------------------------------------------------------------------------
 3.2c Throw model: analytical magnitude x voxel geometry (UFC diffraction + drag)
 --------------------------------------------------------------------------------
@@ -444,7 +466,8 @@ THROW KNOB: VelocityGain is the SINGLE throw gain (in + out). AcousticForceGain 
 cancels in the normalization g = J_voxel/maxImp, so it no longer affects the throw (the voxel impulse field
 still exists purely to supply that geometry factor; overpressure DAMAGE uses the peak-pressure field, not this
 gain). Used: AcousticSolverComponent::ApplyFieldImpulses (analytical magnitude + radial-max geometry factor);
-UExplosionSolverComponent::ComputeRadialImpulseStrength (i+) reused for the magnitude. Sources: UFC 3-340-02;
+UExplosionSolverComponent::ComputeRadialPushImpulseStrength (i+ + i_drag) supplies the magnitude
+(the i+-only ComputeRadialImpulseStrength is DORMANT/test-only). Sources: UFC 3-340-02;
 Baker, Explosions in Air (1973). Tests: DynamicPressureImpulse_Quadratic (drag ~ Pso^2 vs diffraction ~ Pso);
 FDTD_FieldImpulseOutward stays green (the solver impulse-gain defaults reproduce the legacy field bit-for-bit).
 

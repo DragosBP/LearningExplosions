@@ -580,22 +580,6 @@ bool FRX_DynamicPressureImpulse_Quadratic::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_DecayCoefficientFromImpulse_RoundTrip,
-	"RealisticExplosions.Math.Wave.DecayCoefficientFromImpulse_RoundTrip", RX_TEST_FLAGS)
-bool FRX_DecayCoefficientFromImpulse_RoundTrip::RunTest(const FString&)
-{
-	// For several values of b, compute i+ analytically then recover b iteratively. Should round-trip.
-	const double Pso   = 1.0e6;
-	const double Tplus = 1.0e-3;
-	for (double BIn : { 0.5, 1.0, 2.0, 4.0, 8.0 })
-	{
-		const double IPlus = UExplosionMathLibrary::PositiveImpulse(Pso, Tplus, BIn);
-		const double BOut  = UExplosionMathLibrary::DecayCoefficientFromImpulse(Pso, Tplus, IPlus);
-		TestNearlyEqual(*FString::Printf(TEXT("Round-trip b=%g"), BIn), BOut, BIn, 1e-6);
-	}
-	return true;
-}
-
 // ===========================================================================
 // Friedlander positive phase + negative phase reconstructions
 // ===========================================================================
@@ -618,63 +602,6 @@ bool FRX_Friedlander_BoundaryValues::RunTest(const FString&)
 		UExplosionMathLibrary::FriedlanderPressure(-1e-3, Pso, Tplus, b), 0.0, 1e-12);
 	TestNearlyEqual(TEXT("P(t>T+) clipped to 0"),
 		UExplosionMathLibrary::FriedlanderPressure(Tplus + 1e-3, Pso, Tplus, b), 0.0, 1e-12);
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_NegativePhaseCubic_Shape,
-	"RealisticExplosions.Math.Wave.NegativePhaseCubic_Shape", RX_TEST_FLAGS)
-bool FRX_NegativePhaseCubic_Shape::RunTest(const FString&)
-{
-	// Cubic shape: P(s) = -Pmin * 6.75 * s * (1-s)^2, s = t / Tminus in [0,1].
-	// Peak at s = 1/3 with value EXACTLY -Pmin. Zero at the endpoints.
-	const double Pmin   = 50000.0;  // 50 kPa magnitude
-	const double Tminus = 5.0e-3;   // 5 ms
-
-	TestNearlyEqual(TEXT("Cubic P(0) == 0"),
-		UExplosionMathLibrary::NegativePhasePressureCubic(0.0, Pmin, Tminus), 0.0, 1e-9);
-	TestNearlyEqual(TEXT("Cubic P(Tminus) == 0"),
-		UExplosionMathLibrary::NegativePhasePressureCubic(Tminus, Pmin, Tminus), 0.0, 1e-9);
-	TestNearlyEqual(TEXT("Cubic P at s=1/3 == -Pmin"),
-		UExplosionMathLibrary::NegativePhasePressureCubic(Tminus / 3.0, Pmin, Tminus), -Pmin, 1e-6);
-
-	// Integral over [0, Tminus] of cubic equals -Pmin * Tminus * 0.5625 (analytic from
-	// integral of -Pmin * 6.75 * s * (1-s)^2 over s in [0,1] = -Pmin * 6.75/12 = -Pmin * 0.5625).
-	const int32 N = 5000;
-	double NumSum = 0.0;
-	for (int32 i = 0; i < N; ++i)
-	{
-		const double ta = i * Tminus / N;
-		const double tb = (i + 1) * Tminus / N;
-		const double Pa = UExplosionMathLibrary::NegativePhasePressureCubic(ta, Pmin, Tminus);
-		const double Pb = UExplosionMathLibrary::NegativePhasePressureCubic(tb, Pmin, Tminus);
-		NumSum += 0.5 * (Pa + Pb) * (tb - ta);
-	}
-	const double ExpectedIntegral = -Pmin * 0.5625 * Tminus;
-	TestNearlyEqual(TEXT("Cubic integral matches analytic"),
-		NumSum, ExpectedIntegral, FMath::Abs(ExpectedIntegral) * 0.005);
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_ExtendedFriedlander_SignFlip,
-	"RealisticExplosions.Math.Wave.ExtendedFriedlander_SignFlip", RX_TEST_FLAGS)
-bool FRX_ExtendedFriedlander_SignFlip::RunTest(const FString&)
-{
-	// Teich extended Friedlander: positive for t < T+, exactly 0 at t = T+, negative for t > T+
-	// (the (1 - t/T+) factor flips sign). At very late t the curve asymptotes to 0 from below.
-	const double Pso   = 1.0e6;
-	const double Tplus = 2.0e-3;
-	const double Z     = 1.0;
-
-	TestNearlyEqual(TEXT("Extended P(0) == Pso"),
-		UExplosionMathLibrary::ExtendedFriedlanderTeich(0.0, Pso, Tplus, Z), Pso, 1e-9);
-	TestNearlyEqual(TEXT("Extended P(T+) == 0"),
-		UExplosionMathLibrary::ExtendedFriedlanderTeich(Tplus, Pso, Tplus, Z), 0.0, 1e-9);
-	TestTrue(TEXT("Extended P(T+/2) > 0"),
-		UExplosionMathLibrary::ExtendedFriedlanderTeich(0.5 * Tplus, Pso, Tplus, Z) > 0.0);
-	TestTrue(TEXT("Extended P(2 T+) < 0  (suction)"),
-		UExplosionMathLibrary::ExtendedFriedlanderTeich(2.0 * Tplus, Pso, Tplus, Z) < 0.0);
-	TestTrue(TEXT("Extended P(t<0) clipped to 0"),
-		FMath::IsNearlyZero(UExplosionMathLibrary::ExtendedFriedlanderTeich(-1e-3, Pso, Tplus, Z)));
 	return true;
 }
 
@@ -711,10 +638,22 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_IncidentNegativeImpulse_ClosedFormVsNumeric
 	"RealisticExplosions.Math.Wave.IncidentNegativeImpulse_ClosedFormVsNumerical", RX_TEST_FLAGS)
 bool FRX_IncidentNegativeImpulse_ClosedFormVsNumerical::RunTest(const FString&)
 {
-	// The closed form must equal the actual integral of the Extended Friedlander suction tail (t = T+ -> inf).
+	// The closed form must equal the actual integral of the Extended-Friedlander (Teich) suction tail
+	// (t = T+ -> inf). The standalone ExtendedFriedlanderTeich() helper was removed with the per-tick
+	// waveform path, so we inline its curve here (Rigby 2014 Eqs. 8-10) as the numerical integrand.
 	// Compare to a fine trapezoid integral over [T+, 16 T+] (the exp tail is < 1e-6 past that for all Z here).
 	using M = UExplosionMathLibrary;
 	const double Pso = 1.0e6, Tplus = 2.0e-3;
+
+	// Teich suction curve: P(t) = scale * (1 - t/T+) * exp(-alpha t/T+), scale = Pso (t<=T+) else C_r-*Pso.
+	auto TeichCurve = [](double t, double InPso, double InTplus, double Z) -> double
+	{
+		if (t < 0.0 || InTplus <= 0.0) { return 0.0; }
+		const double alpha  = 1.5 * FMath::Pow(FMath::Clamp(Z, 0.1, 30.0), -0.38);   // Rigby Eq. 9
+		const double Cr_neg = (Z > 0.5) ? (1.9 * Z - 0.45) / Z : 1.0;                // Rigby Eq. 8
+		const double scale  = (t <= InTplus) ? InPso : (Cr_neg * InPso);
+		return scale * (1.0 - t / InTplus) * FMath::Exp(-alpha * t / InTplus);
+	};
 
 	for (double Z : { 0.5, 1.0, 2.0, 5.0 })
 	{
@@ -726,81 +665,14 @@ bool FRX_IncidentNegativeImpulse_ClosedFormVsNumerical::RunTest(const FString&)
 		{
 			const double ta = tStart + (tEnd - tStart) * i / N;
 			const double tb = tStart + (tEnd - tStart) * (i + 1) / N;
-			const double Pa = M::ExtendedFriedlanderTeich(ta, Pso, Tplus, Z);
-			const double Pb = M::ExtendedFriedlanderTeich(tb, Pso, Tplus, Z);
+			const double Pa = TeichCurve(ta, Pso, Tplus, Z);
+			const double Pb = TeichCurve(tb, Pso, Tplus, Z);
 			NumNeg += 0.5 * (Pa + Pb) * (tb - ta);   // negative (suction) area
 		}
 		const double NumMag = -NumNeg;   // magnitude of the suction impulse
 		TestNearlyEqual(*FString::Printf(TEXT("closed form == numerical tail at Z=%g"), Z),
 			ClosedForm, NumMag, FMath::Abs(ClosedForm) * 0.01);
 	}
-	return true;
-}
-
-// ===========================================================================
-// Rigby empirical p_r,min and i_r-
-// ===========================================================================
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_RigbyPeakUnderpressure_Piecewise,
-	"RealisticExplosions.Math.Wave.RigbyPeakUnderpressure_Piecewise", RX_TEST_FLAGS)
-bool FRX_RigbyPeakUnderpressure_Piecewise::RunTest(const FString&)
-{
-	// In the constant region Z in [0.071, 0.668], p_r,min == 101 kPa flat.
-	TestNearlyEqual(TEXT("p_r,min(Z=0.5) == 101 kPa"),
-		UExplosionMathLibrary::PeakUnderpressure(0.5), 101000.0, 1e-6);
-	TestNearlyEqual(TEXT("p_r,min(Z=0.668) == 101 kPa boundary"),
-		UExplosionMathLibrary::PeakUnderpressure(0.668), 101000.0, 1e-6);
-
-	// Quick spot check: Z=2 in piece 3 -> 93.0 * 2^(-1.22) kPa
-	const double Expected_Z2 = 93.0 * FMath::Pow(2.0, -1.22) * 1.0e3;
-	TestNearlyEqual(TEXT("p_r,min(Z=2) matches piece-3 formula"),
-		UExplosionMathLibrary::PeakUnderpressure(2.0), Expected_Z2, FMath::Abs(Expected_Z2) * 1e-9);
-
-	// Clamping: below 0.071 returns boundary value (the constant piece), above 37.6 also clamped.
-	TestNearlyEqual(TEXT("Below-range clamps to first-piece value"),
-		UExplosionMathLibrary::PeakUnderpressure(0.01),
-		UExplosionMathLibrary::PeakUnderpressure(0.071), 1e-6);
-	TestNearlyEqual(TEXT("Above-range clamps to last-piece value"),
-		UExplosionMathLibrary::PeakUnderpressure(100.0),
-		UExplosionMathLibrary::PeakUnderpressure(37.6), 1e-6);
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_RigbyNegativeImpulse_Piecewise,
-	"RealisticExplosions.Math.Wave.RigbyNegativeImpulse_Piecewise", RX_TEST_FLAGS)
-bool FRX_RigbyNegativeImpulse_Piecewise::RunTest(const FString&)
-{
-	// i_r- at Z=2, W=1 -> piece 3: 462 * 2^(-0.880) * 1^(1/3) kPa.ms (Rigby Eq. 4)
-	// kPa.ms numeric value equals Pa.s numeric value (the conversions cancel).
-	const double Expected = 462.0 * FMath::Pow(2.0, -0.880);
-	TestNearlyEqual(TEXT("i_r-(Z=2, W=1) matches piece-3 formula"),
-		UExplosionMathLibrary::NegativeImpulse(2.0, 1.0), Expected, FMath::Abs(Expected) * 1e-9);
-
-	// W-scaling: i_r- should scale as W^(1/3) at fixed Z.
-	const double Ia = UExplosionMathLibrary::NegativeImpulse(2.0, 1.0);
-	const double Ib = UExplosionMathLibrary::NegativeImpulse(2.0, 8.0);
-	TestNearlyEqual(TEXT("i_r- scales as W^(1/3)"), Ib, 2.0 * Ia, FMath::Abs(Ia) * 1e-9);
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRX_NegativeDuration_PreservesImpulse,
-	"RealisticExplosions.Math.Wave.NegativeDuration_PreservesImpulse", RX_TEST_FLAGS)
-bool FRX_NegativeDuration_PreservesImpulse::RunTest(const FString&)
-{
-	// Derived: T- = 16 * i_r- / (9 * |p_r,min|). When we integrate the cubic over this T-,
-	// the result is exactly -i_r- (the empirical value), confirming the derivation.
-	const double Z = 2.0;
-	const double W = 1.0;
-	const double Pmin   = UExplosionMathLibrary::PeakUnderpressure(Z);
-	const double Iminus = UExplosionMathLibrary::NegativeImpulse(Z, W);
-	const double Tminus = UExplosionMathLibrary::NegativeDuration(Z, W);
-
-	TestTrue(TEXT("T- positive"), Tminus > 0.0);
-
-	// Analytic cubic integral = -Pmin * 0.5625 * Tminus = -i_r- (by construction).
-	const double Predicted = -Pmin * 0.5625 * Tminus;
-	TestNearlyEqual(TEXT("Cubic integral over derived T- == -i_r-"),
-		Predicted, -Iminus, FMath::Abs(Iminus) * 1e-9);
 	return true;
 }
 

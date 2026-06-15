@@ -60,6 +60,7 @@ public:
 	double GetNormalizedBlastTime() const;
 
 	/**
+	 * [DORMANT -- no runtime caller; tests only. The "retained spatial-only milestone".]
 	 * Path B per-body impulse magnitude from the LOCAL peak overpressure:
 	 * PeakOverpressure(ScaledDistance(R, W)) * VelocityGain * TimeFalloff. Static + pure so the
 	 * monotonic-falloff automation test exercises the exact production expression (PIE visual
@@ -69,17 +70,8 @@ public:
 	                                           double VelocityGain, double TimeFalloff);
 
 	/**
-	 * signed Path B blast pressure (Pa) at distance R and sim time t for charge W:
-	 * the modified Friedlander positive lobe on arrival, then the selected negative-phase model
-	 * (Cubic default / ExtendedFriedlanderTeich). Positive = outward push, negative = inward suction;
-	 * 0 before the front arrives and after the wave has passed. Static + pure. This is what the live
-	 * Path B uses; ComputePathBImpulseMagnitude above is the retained spatial-only milestone.
-	 */
-	static double ComputePathBWaveformPressure(double Distance_m, double TimeSinceDetonation_s,
-	                                           double ChargeMass_kgTNT, EBlastGeometry Geometry,
-	                                           EBlastNegativePhaseModel Model);
-
-	/**
+	 * [DORMANT -- no runtime caller; tests only. Superseded by ComputeRadialPushImpulseStrength
+	 * (which adds the drag impulse i_drag) + ComputeRadialSuctionImpulseStrength.]
 	 * radial launch impulse magnitude (N.s, scaled by VelocityGain) applied to a
 	 * crumbled Geometry Collection's chunks: the analytical positive-phase specific impulse i+(Z)
 	 * (area under the Friedlander positive lobe) times VelocityGain, which lumps the exposed-area /
@@ -141,6 +133,7 @@ public:
 	static double ComputeThermalOuterRadius_m(double ChargeMass_kgTNT, double OuterFactor);
 
 	/**
+	 * [DORMANT -- no runtime caller; tests only (a test mirror, not a production path).]
 	 * Radial damage scale in [0,1] -- EXACT mirror of FRadialDamageParams::GetDamageScale (engine
 	 * DamageEvents.cpp): 1 at/inside InnerRadius, 0 at/beyond OuterRadius, pow(1-(R-in)/(out-in),
 	 * Falloff) in the band. Lets the headless test reproduce what ApplyRadialDamageWithFalloff does.

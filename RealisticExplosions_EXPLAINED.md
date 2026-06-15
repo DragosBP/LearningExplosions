@@ -348,26 +348,63 @@ CHARGE / ENERGY
   WHAT: W x 1.8 for a surface burst, else W unchanged.
   PLAIN: an OLD shortcut -- treat a ground burst as a 1.8x bigger free-air charge. The LIVE solver no longer
   uses this; surface bursts now use dedicated hemispherical curves at the real charge mass (see 4.8).
-  SOURCE: UFC 3-340-02 (US DoD blast design manual).
+  SOURCE: UFC 3-340-02 (US DoD blast design manual).  
 
-DIRECTIONAL CHARGE SHAPE (these are LIVE, not placeholders)
+DIRECTIONAL CHARGE SHAPE (these are LIVE, not placeholders)  
 4.4 GetChargeShapeFactor(FChargeGeometry, ReceiverDirectionFromCharge) -> double
   WHAT: the directional multiplier f for the push/damage in a given direction (Part 2.6).
-  EQUATION: for Cylinder/Plate, a P2 (Legendre) "multipole" term: f = 1 + Q x (something in the angle
-  between the receiver and the charge axis), with Q chosen so the average over all directions is
-  exactly 1 (energy-conserving). For a Shaped charge, a von Mises-Fisher forward-jet lobe instead.
-  Sphere returns 1.0 (isotropic).
-  SOURCE: Held (1983) and follow-ups for cylinder/plate; Birkhoff/Fisher for the shaped jet.
+  THE CORE IDEA: a sphere blasts equally everywhere; a non-spherical charge pushes the SAME total
+  energy out unevenly. f multiplies the blast in ONE direction, built so its AVERAGE over all
+  directions is EXACTLY 1 -- the shape REDISTRIBUTES energy, it never adds any. phi = the angle between
+  the charge AXIS and the receiver direction; in code cos(phi) = Dot(axis, receiver) and
+  sin^2(phi) = 1 - Dot^2.
+
+  CYLINDER / PLATE -- the P2 (quadrupole) lobe:
+    f = 1 + Q x (sin^2(phi) - 2/3)
+    The (sin^2 - 2/3) part is the 2nd Legendre polynomial P2 in disguise (sin^2 - 2/3 = -(2/3) x P2).
+    These shapes look the same from +axis and -axis (front/back symmetric), so the first allowed
+    correction beyond "isotropic" is this quadrupole (the dipole term is zero by that symmetry).
+    Two facts make it energy-conserving: the average of P2 over a sphere is 0, and the average of
+    sin^2 over a sphere is 2/3 -- so the "-2/3" makes the whole term average to 0, hence <f> = 1 exactly.
+    Q sets the lobe:  Q>0 -> strongest at phi=90 (SIDE-ON / equatorial);  Q<0 -> strongest at phi=0/180
+    (AXIAL / polar);  Q=0 -> sphere. The two ends are 2:1 weighted (there is twice as much sphere near
+    the equator), so:  equator f = 1 + Q/3,   pole f = 1 - 2Q/3.
+
+    Cylinder: Q = clamp(0.9 x (1 - 1/Ar), -0.9, +0.9),  Ar = L/D.
+      Ar=1 (stubby) -> Q=0 (~sphere); Ar>1 (rod) -> Q>0 SIDE-ON (vents perpendicular to the long axis;
+      ~2x side-vs-axial at L/D=3, saturating ~3.25x for long rods); Ar<1 (coin) -> Q<0 AXIAL (out the
+      flat faces). The disc (Ar<1) branch is deliberate -- no max(Ar,1).
+    Plate: Q = -clamp(1.2 x (1 - 1/Ar), 0, 1.2),  Ar floored at 1.
+      The leading minus -> ALWAYS AXIAL: AxisDirection is the face NORMAL, and a slab blasts hardest
+      broadside (out its big flat faces) and weakly off its thin edges. Up to ~3x broadside-vs-edge.
+
+  SHAPED CHARGE -- the von Mises-Fisher forward jet (front/back ASYMMETRIC, so P2 cannot do it):
+    f = kappa x exp(kappa x cos phi) / sinh(kappa)            (the sphere's analog of a Gaussian bump)
+    The kappa/sinh(kappa) prefactor again makes <f> = 1 exactly. Forward (phi=0) gain ~ 2 x kappa;
+    backward (phi=180) ~ 0 -- a one-sided jet. kappa = clamp(1/Ar^2, 0.5, 20), with Ar = the cone
+    half-angle in radians: a tighter cone -> bigger kappa -> sharper, stronger jet (capped at ~40x forward).
+
+  FLOOR: the P2 term can drive f negative in the weak direction, so max(..., 0.05) keeps a little
+  loading everywhere (overpressure cannot go negative). Sphere returns 1.0 (isotropic).
+  SOURCE: Held (1983), Knock & Davies (2015), Sci. Reports 13 (2023), Zhao (2021), UFC 3-340-02 for
+  cylinder/plate; Birkhoff/MacDougall/Pugh/Taylor (1948) + Fisher (1953) for the shaped jet.
   USED: scales the Path-B rigid-body impulse, the per-chunk debris launch, and the overpressure
   damage -- so a stick of explosive throws and damages broadside more than end-on.
 
 4.5 DirectionalDamageFraction(BaseFraction, FChargeGeometry, ReceiverDirectionFromCharge) -> double
-  WHAT: clamp(BaseFraction x GetChargeShapeFactor, 0, 1). Applies the same directional lobe to the
-  injury fraction so damage and throw agree (one model, not two).
+  WHAT: clamp(BaseFraction x GetChargeShapeFactor, 0, 1). Applies the SAME directional lobe (4.4) to the
+  injury fraction so damage and throw agree (one model, not two). The strong lobe saturates at full
+  damage (1.0); the weak lobe reduces it. Sphere / degenerate -> unchanged.
 
 4.6 GetChargeSourceElongation(FChargeGeometry) -> double
-  WHAT: how stretched the voxel sound SOURCE should be: E = sigma_parallel / sigma_perp. Cylinder ->
-  from L/D; plate -> from 1/aspect; sphere/shaped -> 1.0 (round).
+  WHAT: how stretched the voxel sound SOURCE should be: E = sigma_parallel / sigma_perp. This is a
+  SEPARATE mechanism from 4.4 -- 4.4 steers the analytical throw/damage, while THIS shapes the IN-GRID
+  FDTD source so the DIFFRACTED voxel field inherits the directivity too.
+  EQUATION: Cylinder -> E = clamp(L/D, 0.5, 2.5) (rod = prolate/line E>1; coin = oblate E<1, the same
+  sign flip as 4.4); Plate -> E = clamp(1/aspect, 0.5, 2.5) (oblate, flattened along the normal);
+  Sphere and Shaped -> 1.0 (round). The 0.5..2.5 clamp keeps the ellipsoid a few cells wide -- resolved
+  on a coarse grid, neither a sliver nor spanning the whole domain. (Note: the shaped jet's directivity
+  lives entirely in 4.4, so its acoustic SOURCE is deliberately left round here.)
   PLAIN: instead of weighting cells (which back-fires for a finite source), we make the injected blob
   an ELLIPSOID. A stretched (prolate) blob radiates broadside like a rod; a flattened (oblate) blob
   radiates along the axis like a plate. See Part 7.9.
@@ -395,9 +432,10 @@ SCALING + FRONT
     Us -> c0 (sound speed). SOURCE: Anderson, "Modern Compressible Flow," Ch.7.
   USED: integrating the shock-front position each frame; arrival time.
 
-4.10 ArrivalTime(Distance_m, Pso_Pa) -> double (s)
+4.10 ArrivalTime(Distance_m, Pso_Pa) -> double (s)  [DORMANT -- superseded by TimeOfArrival; tests only]
   WHAT: Ta = R / Us(Pso). The time for the wave to reach distance R.
-  USED: deciding WHEN a structure breaks and WHEN a body feels the wave.
+  USED: nothing live -- the live solver uses TimeOfArrival (geometry-aware) to decide WHEN a structure
+  breaks and WHEN a body feels the wave. This simpler form is kept only for the unit tests.
 
 4.11 PositiveDuration(Z, ChargeMass_kgTNT) -> double (s)
   WHAT: T+ , how long the positive (push) phase lasts at a point.
@@ -415,10 +453,6 @@ DECAY + IMPULSE
   acting on a free-flying object), which is also numerically well-behaved (see the "scoped fix" in
   Part 13).
 
-4.13 DecayCoefficientFromImpulse(Pso, T+, i+) -> double
-  WHAT: the inverse of the above -- given a measured impulse, solve for b by bisection (50 iters).
-  USED: a numerically-stable fallback and a cross-check; not on the live hot path.
-
 4.14 PositiveImpulse(Pso, T+, b) -> double (Pa.s)
   WHAT: i+ = the area under the positive lobe = Pso x T+ x (1/b - (1 - exp(-b))/b^2).
   PLAIN: the total DIFFRACTION push per unit area during the positive phase (linear in Pso).
@@ -432,43 +466,59 @@ DECAY + IMPULSE
   total object loading (UFC 3-340-02). SOURCE: UFC 3-340-02 dynamic-pressure loading.
   USED: the outward Path-B impulse (combined with i+).
 
-NEGATIVE (SUCTION) PHASE
-4.16 PeakUnderpressure(Z) -> double (Pa)
-  WHAT: the depth of the suction dip (negative phase amplitude). A piecewise fit in Z.
-  SOURCE: Rigby et al. (2014). USED: the negative-phase waveform + its duration.
-
-4.17 NegativeImpulse(Z, W) -> double (Pa.s)  and  4.18 NegativeDuration(Z, W) -> double (s)
-  WHAT: the area and length of the suction phase. NegativeDuration is chosen so the cubic suction
-  curve reproduces the measured negative impulse (T- = 16 i_neg / (9 |p_min|)).
-  SOURCE: Rigby (2014). USED: the negative-phase waveform.
+NEGATIVE (SUCTION) PHASE  
+[REMOVED] PeakUnderpressure, NegativeImpulse, NegativeDuration, NegativePhasePressureCubic and
+  ExtendedFriedlanderTeich were deleted together with the per-tick waveform path (see the note below).
+  The live negative phase is now IncidentNegativeImpulse (4.18b) only.
 
 4.18b IncidentNegativeImpulse(Pso, T+, Z) -> double (Pa.s)
-  WHAT: the INCIDENT negative (suction) impulse i- -- the closed-form integral of the Extended Friedlander
-  suction tail (4.21): i- = C_r-(Z) x Pso x T+ x exp(-alpha) / alpha^2.
-  PLAIN: unlike NegativeImpulse above (which is REFLECTED-basis, ~2.5-3x too big to compare with the
-  incident i+), this rides on the same incident Pso as i+, so it can be subtracted from the push to give a
-  real net throw. i-/i+ grows with distance and passes 1 in the far field, so the throw CAPS it at half the
-  push (Part 5.6). SOURCE: Teich & Gebbeken (2010) / Rigby (2014) Eq.10, integrated analytically.
+  WHAT: the INCIDENT negative (suction) impulse i- -- the closed-form integral of the Extended-Friedlander
+  (Teich) suction tail: i- = C_r-(Z) x Pso x T+ x exp(-alpha) / alpha^2, with alpha/C_r- still computed by
+  the TeichAlpha / TeichNegativeFactor helpers.
+  PLAIN: unlike the raw REFLECTED-basis i- (~2.5-3x too big to compare with the incident i+), this rides on
+  the same incident Pso as i+, so it can be subtracted from the push to give a real net throw. i-/i+ grows
+  with distance and passes 1 in the far field, so the throw CAPS it at half the push (Part 5.6).
+  SOURCE: Teich & Gebbeken (2010) / Rigby (2014) Eq.10, integrated analytically.
   USED: the inward "suction" impulse on rigid bodies (Path B) and subtracted from GC chunk launches (Path A2).
 
-WAVEFORMS (pressure vs time)
+WAVEFORMS (pressure vs time)  
 4.19 FriedlanderPressure(TimeSinceArrival, Pso, T+, b) -> double (Pa)
   WHAT: the POSITIVE-phase pressure at a given time after the wave arrived:
       P(t) = Pso x (1 - t/T+) x exp(-b x t/T+),  for 0 <= t <= T+, else 0.
   PLAIN: starts at the full peak the instant the wave arrives, then decays to zero over T+.
-  SOURCE: Karlos (2016) Eq.1. USED: the per-body waveform sampling, the voxel source injection.
+  SOURCE: Karlos (2016) Eq.1. USED: the voxel/acoustic source injection (the former per-body waveform
+  sampling was removed -- see the note below).
 
-4.20 NegativePhasePressureCubic(TimeAfterPositiveEnd, |p_min|, T-) -> double (Pa)
-  WHAT: the SUCTION-phase pressure: a cubic curve that dips negative then recovers.
-      P(s) = -|p_min| x 6.75 x s x (1-s)^2,  s = t/T-,  reaching -|p_min| at s = 1/3.
-  SOURCE: Granstrom/Rigby (the ConWep/SBEDS cubic model).
-  USED: the suction part of the per-body waveform.
+  --------------------------------------------------------------------------------
+  WHY THE NEGATIVE-PHASE WAVEFORM WAS REMOVED (impulse vs waveform, and is it accurate?)
+  --------------------------------------------------------------------------------
+  DID WE USE THESE? Yes. PeakUnderpressure, NegativeImpulse, NegativeDuration, the cubic suction lobe
+  (NegativePhasePressureCubic) and the Teich curve (ExtendedFriedlanderTeich) once drove the LIVE throw:
+  every tick the solver sampled a signed pressure-vs-time curve (ComputePathBWaveformPressure) at each
+  body's arrival time and applied AddForce(P_signed x area). That per-tick waveform path was later retired
+  for the throw, kept only as a test reference, and has now been DELETED -- along with the per-profile
+  NegativePhaseModel selector, which no longer affected anything.
 
-4.21 ExtendedFriedlanderTeich(TimeSinceArrival, Pso, T+, Z) -> double (Pa)
-  WHAT: an ALTERNATIVE single smooth curve covering both the positive and suction phases (selectable
-  per profile via NegativePhaseModel). SOURCE: Teich & Gebbeken (2010) via Rigby (2014).
+  WHY WE MOVED OFF IT: a blast's positive phase lasts ~milliseconds, far shorter than one game frame.
+  Integrating it as per-tick force x physics-dt UNDER-samples the tall, brief positive spike (the
+  push) and OVER-samples the long, shallow negative trough (the suction). The result was
+  frame-rate-dependent AND suction-dominated -- objects got sucked IN instead of thrown out.
 
-FIREBALL
+  WHAT MODELS THE NEGATIVE PHASE NOW: the suction is still here, delivered as an IMPULSE rather than a
+  waveform -- IncidentNegativeImpulse (4.18b), the closed-form integral of that same Teich suction
+  tail. It is applied as one inward kick at arrival+T+, capped at half the outward push (Part 5.6). So
+  the negative phase is fully modelled; only its tick-by-tick SHAPE is no longer reconstructed.
+
+  IS IT PHYSICALLY ACCURATE? Yes -- more so, for throwing rigid bodies. A body's velocity change is
+  dv = (integral F dt)/m = J/m (impulse-momentum). When the force transient is far shorter than the
+  sampling step, the IMPULSE is the physically exact quantity; the per-tick force was just a coarse,
+  mis-weighted approximation of that same integral. The impulse form uses the SAME physics (Friedlander
+  positive lobe + Teich suction tail), integrated analytically instead of sampled, and the SAME
+  incident basis as i+ (the old reflected-basis i- was ~2.5-3x too big -> the suck-in artefact). What it
+  gives up is the time-resolved curve (two discrete kicks vs a continuous push-then-pull) -- invisible at
+  game scale, which is exactly why it could be removed with no visible change.
+
+FIREBALL  
 4.22 FireballRadius(W) -> double (m)
   WHAT: Rf = 0.28 x W^(1/3). The glowing-ball radius. SOURCE: Brode (1959).
   USED: sizes the fireball VFX; the shock front starts at Rf (not a single point); the inner radius
@@ -566,11 +616,10 @@ per-tick field command -- all throw is now impulse-based (see Part 13 for the re
 
 5.10-5.11 THE PURE STATIC HELPERS (used by the paths AND directly by the tests)
   These are the "exact production math" the automation tests call so a regression cannot hide:
-  - ComputePathBImpulseMagnitude(R, W, gain, falloff): Pso(Z(R)) x gain x falloff (a tested building
-    block; the live temporal push uses the waveform helper below).
-  - ComputePathBWaveformPressure(R, t, W, geom, model): the full signed Friedlander-then-suction
-    pressure at distance R, time t.
+  - ComputePathBImpulseMagnitude(R, W, gain, falloff): Pso(Z(R)) x gain x falloff. [DORMANT -- tests
+    only; the "retained spatial-only milestone".]
   - ComputeRadialImpulseStrength(R, W, geom, gain): PositiveImpulse(Z) x gain (the diffraction-only i+ part).
+    [DORMANT -- tests only; superseded by ComputeRadialPushImpulseStrength (adds drag i_drag).]
   - ComputeRadialPushImpulseStrength(R, W, geom, gain): (i+ + i_drag) x gain -- the full outward push (the
     live outward kick; shared by Path B, the GC launch, and the suction cap).
   - ComputeRadialSuctionImpulseStrength(R, W, geom, gain): min(IncidentNegativeImpulse(Z) x gain, 0.5 x push)
@@ -583,6 +632,7 @@ per-tick field command -- all throw is now impulse-based (see Part 13 for the re
     weak charge only knocks down nearby structures).
   - ComputeThermalInnerRadius_m / ComputeThermalOuterRadius_m / ComputeThermalDamageScale: the
     thermal-damage radii and falloff (the last EXACTLY mirrors the engine's own falloff math).
+    [ComputeThermalDamageScale is DORMANT -- a test mirror of the engine's GetDamageScale, no runtime caller.]
   - ComputeOverpressureDamageFractionFromPressure(p, thr, lethal): clamp((p-thr)/(lethal-thr),0,1) --
     the injury fraction from a local overpressure. ComputeOverpressureDamageFraction(R,W,...) feeds it
     the analytical Pso. ComputeOverpressureInjuryRadius_m: the radius where Pso = the threshold.
@@ -598,7 +648,6 @@ PART 6 -- LAYER 3: PROFILE, EPICENTER, DAMAGE TYPES, TYPES
   - ChargeMass_kg, ExplosiveType (+ CustomRelativeEffectiveness if type = Custom): give W.
   - Geometry (FChargeGeometry): the charge SHAPE -- Shape (Sphere/Cylinder/Plate/Shaped),
     LongestDimension_m, AspectRatio, AxisDirection. Drives all the directional math.
-  - NegativePhaseModel: Cubic (default) or ExtendedFriedlanderTeich (the suction-curve choice).
   - VelocityGain: the master throw calibration knob -- it converts blast pressure/impulse into the
     engine's velocity/impulse units, absorbing the unmodelled "exposed area / mass" factor. Default
     1.0e-4; expected range about 1e-5..1e-3.
@@ -626,7 +675,8 @@ PART 6 -- LAYER 3: PROFILE, EPICENTER, DAMAGE TYPES, TYPES
   - Enums: EExplosiveType {TNT, ANFO, C4, RDX, PETN, HMX, BlackPowder, Custom};
     EBlastGeometry {FreeAir, Surface}; EWaveTarget {Incident, Reflected};
     EChargeShape {Sphere, Cylinder, Plate, Shaped}; EBlastNegativePhaseModel {Cubic,
-    ExtendedFriedlanderTeich}.
+    ExtendedFriedlanderTeich} (this enum type is retained but currently UNUSED -- the waveform path and
+    the profile selector that consumed it were removed).
   - Structs: FExplosiveProperties (the Custom RE factor); FChargeGeometry (Shape, LongestDimension_m,
     AspectRatio, AxisDirection).
   - Constants: an Atmosphere namespace (P0 = 101325 Pa, c0 = 343 m/s, gamma = 1.4, rho = 1.225

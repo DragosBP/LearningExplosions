@@ -68,16 +68,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Charge")
 	FChargeGeometry Geometry;
 
-	// ===== Wave-model selection =====
-
-	/**
-	 * Which negative-phase model the analytical solver should use.
-	 * Cubic (Granstrom/Rigby Eq. 12) preserves empirical negative impulse exactly.
-	 * ExtendedFriedlanderTeich (Rigby Eq. 10) is the smoother single-curve alternative.
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Wave Model")
-	EBlastNegativePhaseModel NegativePhaseModel = EBlastNegativePhaseModel::Cubic;
-
 	// ===== Solver calibration =====
 
 	/**
