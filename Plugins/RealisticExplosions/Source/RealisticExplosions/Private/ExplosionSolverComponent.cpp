@@ -73,10 +73,7 @@ void UExplosionSolverComponent::Detonate(UExplosionProfile* InProfile, FVector I
 	// shove any ALREADY-loose debris (chunks freed by a PRIOR blast) outward from this
 	// detonation. Fresh crumbles from THIS blast stay on the per-chunk break path (no double-push: an
 	// intact GC's leaves are clustered/disabled right now, so the scan no-ops on them).
-	if (bPushLooseDebris)
-	{
-		PushLooseDebris();
-	}
+	PushLooseDebris();
 
 	// reset per-detonation crumble tracking so each GC fires its CrumbleActiveClusters
 	// exactly once when this blast's wave arrives. Stale entries from a previous detonation would
@@ -1007,12 +1004,6 @@ void UExplosionSolverComponent::HandleGCBreakEvent(const FChaosBreakEvent& Break
 		}
 	}
 
-	if (GEngine && bDrawPerChunkBreakInfo)
-	{
-		GEngine->AddOnScreenDebugMessage(/*Key=*/ -1, /*Time=*/ 3.0f, FColor::Purple,
-			FString::Printf(TEXT("RX BREAK: bone %d  mass=%.1f kg  |v|=%.1f cm/s"),
-				BreakEvent.Index, BreakEvent.Mass, BreakEvent.Velocity.Size()));
-	}
 	// note: a per-break DrawDebugString was removed -- one persistent text component per
 	// chunk (~80 per GC, x several seconds, x re-detonations) overwhelms the debug-text renderer and
 	// crashes the editor. Per-chunk physics is instead inspected via the aggregate shock-front circle

@@ -181,13 +181,6 @@ public:
 	bool bDrawDebugBlastRadius = true;
 
 	/**
-	 * Print a per-chunk on-screen message on every Geometry Collection break (bone index / mass /
-	 * speed). OFF by default -- a fractured GC breaks into ~80 pieces, which floods the screen.
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Debug")
-	bool bDrawPerChunkBreakInfo = false;
-
-	/**
 	 * a Geometry Collection only crumbles if the LOCAL peak overpressure exceeds
 	 * this failure threshold (kPa). Masonry fails ~20-70 kPa; default 30. So a weak charge leaves
 	 * far structures standing and a big charge levels them -- collapse extent scales with charge.
@@ -198,19 +191,13 @@ public:
 	double CrumbleOverpressureThreshold_kPa = 30.0;
 
 	/**
-	 * when true, a detonation also shoves ALREADY-loose Geometry Collection debris
-	 * (chunks freed by a PRIOR blast) outward, so a later explosion scatters existing rubble. Fresh
-	 * crumbles from this blast are unaffected (they use the per-chunk break path).
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Tuning")
-	bool bPushLooseDebris = true;
-
-	/**
 	 * master debug visualization toggle (separate from bDrawDebugBlastRadius).
-	 * When true: C++ draws per-chunk force lines, per-break text (mass/R/Pso/Ta) and the shock-front
-	 * ground circle, AND a DebugMode=1 User param is pushed to every Niagara system so the VFX switch
-	 * to a loud debug appearance (bright colors, large particles). The DrawDebug primitives are pure
-	 * C++, so they keep working even with the Niagara assets removed.
+	 * When true: a DebugMode=1 User param is pushed to every Niagara system (fireball, shockwave shell,
+	 * ground dust, debris burst) so the VFX switch to a loud debug appearance (bright colors, large
+	 * particles) -- this part is unconditional. ADDITIONALLY, when the project master-debug switch
+	 * (MasterDebugEnabled) is also on, C++ draws the shock-front ground circle and per-chunk force
+	 * lines. Those DrawDebug primitives are pure C++, so they keep working even with the Niagara assets
+	 * removed. (The per-break DrawDebugString text was removed -- it crashed the editor at ~80 breaks/GC.)
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Debug")
 	bool bDebugVisualization = false;
