@@ -95,6 +95,11 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Debug")
 	bool bMasterDebugEnable = true;
 
+	/** Default structural failure threshold (kPa) for destructible Geometry Collections that do NOT carry a
+	 *  UExplosionStructureComponent. Masonry fails ~20-70 kPa; default 30. Per-target components override this. */
+	UPROPERTY(EditAnywhere, config, Category = "Destruction", meta = (ClampMin = "0.0"))
+	double DefaultCrumbleOverpressureThreshold_kPa = 30.0;
+
 	/** Project Settings placement: Settings -> Plugins -> "Real Explosion". */
 	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
 

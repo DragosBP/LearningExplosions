@@ -11,6 +11,7 @@
 #include "Engine/OverlapResult.h"           // full FOverlapResult definition (forward-declared in WorldCollision.h)
 #include "Engine/World.h"                   // GetWorld(), OverlapMultiByObjectType
 #include "GeometryCollection/GeometryCollectionComponent.h"           // SetNotifyBreaks + OnChaosBreakEvent
+#include "ExplosionStructureComponent.h"                               // per-target crumble threshold override
 #include "ExplosionAcousticSolverComponent.h"                          // in-grid Path B deferral
 #include "ExplosionLabSubsystem.h"                                     // shared-grid in-grid query
 #include "GeometryCollection/GeometryCollectionSimulationTypes.h"   // EGeometryCollectionPhysicsTypeEnum
@@ -844,7 +845,17 @@ void UExplosionSolverComponent::DispatchStrainField()
 		// crumble only once the wave has ARRIVED (SimTime >= Ta) AND the local overpressure
 		// is strong enough to fail the structure. So a weak charge leaves far GCs standing; a big one
 		// levels them. (Re-checked cheaply each tick; a sub-threshold GC simply never crumbles.)
-		if (SimTime_s >= Ta && IsCrumbleTriggered(R_m, EffectiveCharge_kgTNT, CrumbleOverpressureThreshold_kPa * 1000.0, BurstGeometry))
+		// Failure threshold is a PER-TARGET structural property: use this GC's UExplosionStructureComponent
+		// override if present, else the project-wide default. (No double-cost: only uncrumbled GCs are checked.)
+		double Thr_kPa = UExplosionLabDeveloperSettings::Get()->DefaultCrumbleOverpressureThreshold_kPa;
+		if (const AActor* GCOwner = GC->GetOwner())
+		{
+			if (const UExplosionStructureComponent* SC = GCOwner->FindComponentByClass<UExplosionStructureComponent>())
+			{
+				Thr_kPa = SC->CrumbleOverpressureThreshold_kPa;
+			}
+		}
+		if (SimTime_s >= Ta && IsCrumbleTriggered(R_m, EffectiveCharge_kgTNT, Thr_kPa * 1000.0, BurstGeometry))
 		{
 			GC->CrumbleActiveClusters();
 

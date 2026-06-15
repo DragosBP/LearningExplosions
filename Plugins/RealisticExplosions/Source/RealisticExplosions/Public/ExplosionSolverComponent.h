@@ -181,16 +181,6 @@ public:
 	bool bDrawDebugBlastRadius = true;
 
 	/**
-	 * a Geometry Collection only crumbles if the LOCAL peak overpressure exceeds
-	 * this failure threshold (kPa). Masonry fails ~20-70 kPa; default 30. So a weak charge leaves
-	 * far structures standing and a big charge levels them -- collapse extent scales with charge.
-	 * This is really a structural property; per-target metadata is a + refinement, so it
-	 * lives on the solver for now.
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Solver Settings|Tuning", meta = (ClampMin = "0.0"))
-	double CrumbleOverpressureThreshold_kPa = 30.0;
-
-	/**
 	 * master debug visualization toggle (separate from bDrawDebugBlastRadius).
 	 * When true: a DebugMode=1 User param is pushed to every Niagara system (fireball, shockwave shell,
 	 * ground dust, debris burst) so the VFX switch to a loud debug appearance (bright colors, large
