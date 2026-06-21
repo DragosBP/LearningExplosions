@@ -15,7 +15,11 @@ Evaluation/
     calitativ/   qualitative screenshots (you save these here)
 ```
 
-## Test machine (this box — update if you run elsewhere)
+## Test machines
+The **accuracy** dumps and the **performance** benchmarks were run on different machines (see why below).
+State both in the thesis; the performance graphs belong to the Windows box.
+
+**Accuracy (headless, `-nullrhi`) — Linux box:**
 | | |
 |---|---|
 | CPU | AMD Ryzen 7 3700X, 8C/16T |
@@ -24,9 +28,20 @@ Evaluation/
 | OS  | Ubuntu 24.04.4 LTS, kernel 6.17 |
 | Engine | Unreal Engine 5.7 |
 
-> **GPU caveat on this machine:** the GTX 1660 + 595.71.05 *open* driver is known to crash UE 5.7 Vulkan
-> (Xid 109) in PIE. If GPU PIE runs crash, run the GPU benchmarks on a box with the proprietary/production
-> driver. The **headless accuracy dumps run with `-nullrhi` and are unaffected.**
+**Performance (PIE, FPS/memory, CPU & GPU) — Windows box (DX12):**
+| | |
+|---|---|
+| CPU | _TODO — fill in_ |
+| RAM | _TODO — fill in_ |
+| GPU | _TODO — fill in (the model matters: the CPU↔GPU crossover findings are relative to it)_ |
+| OS  | Windows _TODO_ |
+| Engine / RHI | Unreal Engine 5.7, **DirectX 12** |
+| Display | 144 Hz (frame-rate smoothing disabled in `DefaultEngine.ini` so FPS is uncapped) |
+
+> **Why two machines:** the Linux box's GTX 1660 + 595.71.05 *open* driver crashes UE 5.7 **Vulkan**
+> (Xid 109) in PIE, and its frame rate couldn't be reliably uncapped. The performance runs therefore moved
+> to Windows, which uses the **DX12** RHI (no Vulkan crash) and where the cap is cleanly off. The accuracy
+> dumps are pure math (`-nullrhi`), so the Linux numbers are platform-independent and were kept.
 
 ## Prerequisites
 - Python deps: `pip install -r scripts/requirements.txt`
@@ -154,11 +169,19 @@ Once this works, the remaining commands are identical (see table). For the **GPU
 The harness stamps `cpu`/`gpu` into the rows and filename automatically.
 
 ## C. GPU vs CPU parity (PIE — accuracy of the GPU backend)
-Run in PIE, read `relErr` from the log, and fill `data/gpu_parity.csv`
-(`test,case,steps,rel_error,tolerance,pass`):
-`RX.GPUParity`, `RX.GPUBlastParity`, `RX.GPUImpulseParity`, `RX.GPUStreamParity`, `RX.GPUSmokeTest`.
+Proves the GPU acoustic backend is numerically equivalent to the CPU reference (backs the "GPU is faster"
+performance claim with "GPU is also correct"). In PIE run the five commands, then **parse the log
+automatically** (no hand-transcription):
+```
+RX.GPUParity   RX.GPUBlastParity   RX.GPUImpulseParity   RX.GPUStreamParity   RX.GPUSmokeTest
+```
+Then: `python scripts/make_gpu_parity_csv.py [path\to\Saved\Logs\*.log]` → writes `data/gpu_parity.csv`
+(`test,case,steps,rel_error,tolerance,pass`); `python scripts/plot_gpu_parity.py` (or `run_all.py`) →
+`graphs/acuratete/acuratete_paritate_gpu.png` + `tabel_paritate_gpu.tex`. **Step-by-step:
+`WINDOWS_HANDOFF_C_D.md`.**
 
 ## D. Qualitative screenshots (PIE — you capture)
+**Step-by-step run-book: `WINDOWS_HANDOFF_C_D.md`.**
 Place the actors at these coordinates (UE cm), Play, screenshot, save to `graphs/calitativ/qual_<name>.png`.
 Epicenters: add an `AExplosionEpicenter`, set `Profile` (e.g. `DA_TNT_1kg`), tick `bDetonateOnBeginPlay`
 (or call `Detonate`). Destructibles: `GC_TestPillar` (or any Geometry Collection).
@@ -233,29 +256,39 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
 >    — that level is not a valid full-sim sample (its FPS would be lower if the solver had run), so it is
 >    excluded. **GPU is exempt:** there `voxel_ms ≈ 0` *by design* (the acoustic step runs on the card, off
 >    the game thread), so GPU keeps all levels and its acoustic cost is read from `frame_ms` instead.
-> Consequence with the current run: the **CPU** acoustic curves are short (explosions ≈ 1–5; the budget
-> skips kick in past that) while **GPU** spans the full sweep. Re-run after raising the per-run voxel budget
-> (or document the skip as a CPU scalability limit) to extend the CPU curves.
+> Consequence with the Windows run (cap off, max ≈ 155 FPS): cleaning is **almost a no-op** — only a few
+> stray frames and the single finest CPU grid level (1.2M cells, where the CPU voxel budget is exceeded) are
+> dropped. The CPU **explosion** sweep now runs the acoustic solver across the full range (no early skip), so
+> CPU and GPU are directly comparable over the whole sweep.
 
-- `perf_obiecte.png` / `perf_explozii.png` — FPS + memory vs object / explosion count, **CPU vs GPU**, with
-  the 60 FPS line. *Read:* where a curve crosses 60 FPS = the **max load sustainable in real time**. *Note:*
-  the CPU explosion curve is shorter (acoustic budget skip, see above); compare CPU vs GPU only over the
-  shared range.
-- `perf_ambele_fps.png` — heatmap of FPS over (explosions × objects). *Read:* the green region = real-time
-  envelope.
-- `perf_grila_3d.png` — FPS vs voxel grid size × cell size (CPU & GPU surfaces). *Read:* finer cells / bigger
-  grids cost FPS. *Note:* the GPU frame cost here is roughly **flat ~39 ms** regardless of grid — a fixed
-  per-detonation dispatch/readback overhead that dominates at these sizes, so **CPU beats GPU in this
-  regime** (GPU only pays off at much larger grids — a legitimate finding to state).
+- `perf_obiecte.png` — FPS + memory vs **object count** (1 explosion), CPU vs GPU. *Reads:* clean monotonic
+  fall, 0 objects ≈ **138 FPS** → 1000 cubes ≈ **66 FPS**; the CPU and GPU curves **overlap** — expected,
+  because object throw is CPU rigid-body physics and the GPU toggle only moves the *acoustic* step.
+  *Takeaway:* the system sustains ~1000 simulated rigid bodies well above 60 FPS; physics, not the explosion,
+  is the cost in this scenario.
+- `perf_explozii.png` — FPS + memory vs **explosion count** (fixed objects), CPU vs GPU. *Reads:* the
+  headline result — a **CPU↔GPU crossover at ≈ 10 concurrent explosions.** CPU is faster with few blasts
+  (1 expl ≈ 116 vs 109 FPS) because GPU dispatch carries a fixed overhead; **GPU wins under many blasts**
+  (13 expl ≈ 42 vs 26 FPS) because the acoustic work parallelizes. *Also:* GPU **memory grows much faster**
+  (≈ 3.6 → 4.6 GB across the sweep vs ≈ +0.15 GB on CPU) — each blast's GPU grid costs VRAM. *Takeaway:* GPU
+  is the right backend for dense multi-blast scenes, CPU for sparse ones.
+- `perf_ambele_fps.png` — heatmap of FPS over (explosions × objects). *Reads:* monotonic — best case
+  1 expl/0 obj ≈ 127 FPS (CPU), worst 8 expl/800 obj ≈ 38 FPS; GPU is higher in the heavy corner
+  (8/800 ≈ 44 vs 38), consistent with the crossover. The green region = the real-time (≥ 60 FPS) envelope.
+- `perf_grila_3d.png` — FPS vs voxel **grid size × cell size** (CPU & GPU surfaces). *Reads:* the realism ↔
+  cost trade-off — coarse 50 cm grid ≈ 113 FPS, fine 25 cm / 262k cells ≈ 62 FPS (CPU). **GPU wins at the
+  largest grid** (15 cm / 1.2M cells: GPU ≈ 60 vs CPU ≈ 45 FPS — and the CPU *skips* that grid's acoustic
+  step on its budget), while CPU is competitive at small grids. *Takeaway:* GPU pays off exactly where it
+  should — large, fine fields.
 - `perf_defalcare_cadru.png` — frame-time split (analytic solver / voxel step / rest), busiest level.
-  *Read:* on **CPU** the red "voxel" slice is the acoustic cost on the game thread. On **GPU there is no
-  voxel slice** — the acoustic step runs on the card, so its cost is folded into `frame_ms` ("restul"); the
-  annotation says so, and **bars are comparable by total height**.
+  *Reads:* the analytic solver is tiny (~0.1–0.5 ms); on **CPU** the red "voxel" slice is the acoustic cost
+  on the game thread. On **GPU there is no voxel slice** — the acoustic step runs on the card, so its cost is
+  folded into `frame_ms` ("restul"); the annotation says so and **bars are comparable by total height**.
 - `perf_compromis_hibrid.png` — analytic-only vs analytic+acoustic **total frame time** (so GPU acoustic is
-  included). *Takeaway:* **the middle-ground thesis in numbers** — the ms the acoustic method adds for the
-  realism it buys (the `full − analytic_only` gap). *Caveat:* the current CPU A/B is within noise (the
-  harness perf-sample doesn't cleanly separate the two variants when explosions cluster) — trust the GPU
-  gap, and re-run after the per-variant attribution fix for a clean CPU number.
+  included). *Reads:* the A/B is now clean — `analytic_only` has `voxel_ms = 0`, `full` carries the acoustic
+  field. For 2 blasts the acoustic method adds only **≈ 0.3 ms/frame on CPU** (~108 → ~104 FPS) and **≈ 0.65
+  ms on GPU** (~102 → ~96 FPS). *Takeaway:* **the middle-ground thesis in numbers** — geometry-aware
+  acoustics cost only a few percent of frame time for the realism they buy.
 
 ## Citations for the comparison models (add to the .bib)
 `kinney2013explosive`, `brode1959blast` (already present); plus:
@@ -276,9 +309,16 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
 | FDTD vs 1/R^2 spherical spreading (max rel. error) | ~2% |
 | Computed Pso vs Kingery-Bulmash anchors | … |
 
-### Performance (state config)
+### Performance (Windows box, UE 5.7 / DX12, SimBlank, frame cap off — fill in CPU/GPU model)
 | Scenario | CPU | GPU |
 |---|---|---|
-| Max objects at >=60 FPS (1 explosion) | … | … |
-| Max explosions at >=60 FPS | … | … |
-| Acoustic cost (hybrid, ms/frame) | … | … |
+| Max objects at ≥ 60 FPS (1 explosion) | > 1000 (≈ 66 FPS at 1000) | > 1000 (≈ 66 FPS at 1000) |
+| Max explosions at ≥ 60 FPS | ≈ 8 | ≈ 7 |
+| CPU↔GPU crossover (explosion count) | faster ≤ ~9 blasts | faster ≥ ~11 blasts |
+| Acoustic cost, hybrid (2 blasts, ms/frame) | ≈ 0.3 ms (~108 → ~104 FPS) | ≈ 0.65 ms (~102 → ~96 FPS) |
+| Largest grid 15 cm / 1.2M cells | ≈ 45 FPS (acoustic skipped, budget) | ≈ 60 FPS |
+| Memory growth over explosion sweep | ≈ +0.15 GB | ≈ +1.0 GB (3.6 → 4.6 GB) |
+
+> Headline: the analytical core is cheap everywhere; the **acoustic** method adds only a few % of frame time
+> for 1–2 blasts, and the **GPU backend overtakes the CPU at ≈ 10 concurrent blasts / the largest grids**,
+> at the cost of more VRAM. CPU is best for sparse scenes, GPU for dense multi-blast / high-resolution ones.

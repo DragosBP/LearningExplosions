@@ -12,6 +12,7 @@ MODULES = [
     "plot_accuracy_curves",
     "plot_fdtd_vs_analytical",
     "plot_throw_calibration",
+    "plot_gpu_parity",
     "plot_perf_scaling",
     "plot_grid_surface",
     "plot_frametime_breakdown",
