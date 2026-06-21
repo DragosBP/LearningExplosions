@@ -1,0 +1,25 @@
+\begin{table}[th]
+\footnotesize\centering
+\caption{Paritatea backend-ului acustic GPU fata de solverul CPU de referinta: eroarea relativa pe caz, toleranta si rezultatul.}
+\label{tab:paritate-gpu}
+\begin{tabular}{@{}l l r r r c@{}}
+\toprule
+\textbf{Test} & \textbf{Caz} & \textbf{Pasi} & \textbf{Eroare rel.} & \textbf{Toleranta} & \textbf{Trece} \\
+\midrule
+Leapfrog FDTD & air & 60 & 2,5e-07 & 1,0e-02 & DA \\
+Leapfrog FDTD & slab & 60 & 4,7e-07 & 1,0e-02 & DA \\
+Camp de blast & sphere-linear & 1 & 6,9e-08 & 1,0e-03 & DA \\
+Camp de blast & cylinder-linear & 1 & 3,5e-08 & 1,0e-03 & DA \\
+Camp de blast & sphere-nonlinear & 1 & 7,0e-08 & 1,0e-02 & DA \\
+Camp de blast & cylinder-nonlinear & 1 & 3,6e-08 & 1,0e-02 & DA \\
+Impuls + sonda & sphere - impuls & 80 & 3,6e-04 & 1,0e-03 & DA \\
+Impuls + sonda & sphere - presiune & 80 & 4,2e-07 & 1,0e-03 & DA \\
+Impuls + sonda & cylinder - impuls & 80 & 5,7e-07 & 1,0e-03 & DA \\
+Impuls + sonda & cylinder - presiune & 80 & 2,5e-07 & 1,0e-03 & DA \\
+Streaming & sphere - impuls & 80 & 0,0e+00 & 1,0e-05 & DA \\
+Streaming & sphere - presiune & 80 & 0,0e+00 & 1,0e-05 & DA \\
+Streaming & cylinder - impuls & 80 & 0,0e+00 & 1,0e-05 & DA \\
+Streaming & cylinder - presiune & 80 & 0,0e+00 & 1,0e-05 & DA \\
+\bottomrule
+\end{tabular}
+\end{table}

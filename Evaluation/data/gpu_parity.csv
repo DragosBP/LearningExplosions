@@ -1,0 +1,15 @@
+test,case,steps,rel_error,tolerance,pass
+Leapfrog FDTD,air,60,2.46e-07,0.01,1
+Leapfrog FDTD,slab,60,4.71e-07,0.01,1
+Camp de blast,sphere-linear,1,6.88e-08,0.001,1
+Camp de blast,cylinder-linear,1,3.53e-08,0.001,1
+Camp de blast,sphere-nonlinear,1,7e-08,0.01,1
+Camp de blast,cylinder-nonlinear,1,3.61e-08,0.01,1
+Impuls + sonda,sphere - impuls,80,0.000355,0.001,1
+Impuls + sonda,sphere - presiune,80,4.19e-07,0.001,1
+Impuls + sonda,cylinder - impuls,80,5.7e-07,0.001,1
+Impuls + sonda,cylinder - presiune,80,2.5e-07,0.001,1
+Streaming,sphere - impuls,80,0.0,1e-05,1
+Streaming,sphere - presiune,80,0.0,1e-05,1
+Streaming,cylinder - impuls,80,0.0,1e-05,1
+Streaming,cylinder - presiune,80,0.0,1e-05,1
