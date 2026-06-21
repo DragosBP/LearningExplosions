@@ -52,6 +52,37 @@ namespace
 		const int32 SampleFrames = 24;    // rows recorded per level
 		TArray<TWeakObjectPtr<AActor>> Spawned;
 		FString Csv;
+		int32 CooldownLeft = 0;   // inter-level teardown delay (frames) so grids don't cluster across levels
+
+		// dev-setting overrides active for THIS run only (restored at Finish). The explosion-count sweep
+		// disables blast clustering + raises the concurrent-grid cap so each blast gets its OWN grid -> the
+		// curve measures RAW concurrent-solver scaling instead of one shared (clustered) grid.
+		bool   bDevOverridden = false;
+		int32  SavedMaxConcurrentGrids = 0;
+		double SavedClusterRadius_m = 0.0;
+
+		void ApplyDevOverridesForScenario()
+		{
+			if (Scenario != TEXT("explosions") || bDevOverridden) { return; }
+			UExplosionLabDeveloperSettings* DS = GetMutableDefault<UExplosionLabDeveloperSettings>();
+			if (!DS) { return; }
+			SavedMaxConcurrentGrids = DS->MaxConcurrentAcousticGrids;
+			SavedClusterRadius_m    = DS->AcousticClusterRadius_m;
+			DS->MaxConcurrentAcousticGrids = 64;    // > any swept explosion count -> no concurrency fallback
+			DS->AcousticClusterRadius_m    = 0.0;   // do not merge nearby blasts -> N separate concurrent grids
+			bDevOverridden = true;
+		}
+
+		void RestoreDevOverrides()
+		{
+			if (!bDevOverridden) { return; }
+			if (UExplosionLabDeveloperSettings* DS = GetMutableDefault<UExplosionLabDeveloperSettings>())
+			{
+				DS->MaxConcurrentAcousticGrids = SavedMaxConcurrentGrids;
+				DS->AcousticClusterRadius_m    = SavedClusterRadius_m;
+			}
+			bDevOverridden = false;
+		}
 
 		void BeginLevel()
 		{
@@ -86,18 +117,25 @@ namespace
 			for (int32 e = 0; e < L.NumExplosions; ++e)
 			{
 				const FVector Loc((e - L.NumExplosions / 2) * 120.0, 0.0, 100.0);
-				AExplosionEpicenter* E = W->SpawnActor<AExplosionEpicenter>(AExplosionEpicenter::StaticClass(), FTransform(Loc));
+				// DEFERRED spawn: set bRunOnBeginPlay=false + the level's grid params BEFORE BeginPlay runs, so
+				// the component does NOT auto-detonate a default-config (25 cm / 5 m) grid on spawn. That phantom
+				// grid used to cluster with the intended one (every level logged "joined cluster -> 2 sources"),
+				// contaminating the sweep. Now exactly ONE grid per blast, at the level's settings.
+				AExplosionEpicenter* E = W->SpawnActorDeferred<AExplosionEpicenter>(
+					AExplosionEpicenter::StaticClass(), FTransform(Loc));
 				if (!E) { continue; }
 				if (Prof) { E->Profile = Prof; }
 				if (E->AcousticSolver)
 				{
+					E->AcousticSolver->bRunOnBeginPlay = false;   // no phantom default grid on spawn
 					E->AcousticSolver->CellSize_cm   = L.CellCm;
 					E->AcousticSolver->GridExtent_m  = L.ExtentM;
 					E->AcousticSolver->MaxVoxelCells = 2000000;   // do not pre-clamp the sweep (dev-setting ceiling still applies)
 					if (L.Variant == TEXT("analytic_only")) { E->AcousticSolver->bEnableAcousticSolver = false; }
 					else if (L.Variant == TEXT("full"))     { E->AcousticSolver->bEnableAcousticSolver = true; }
 				}
-				E->Detonate();
+				E->FinishSpawning(FTransform(Loc));   // runs BeginPlay (bRunOnBeginPlay now false -> no detonation)
+				E->Detonate();                         // the one intended detonation, at the level's grid settings
 				Spawned.Add(E);
 			}
 			FrameInLevel = 0;
@@ -111,6 +149,7 @@ namespace
 
 		void Finish()
 		{
+			RestoreDevOverrides();   // put MaxConcurrentAcousticGrids / cluster radius back
 			const FString File = FString::Printf(TEXT("bench_%s_%s.csv"), *Scenario, *Config);
 			const FString Path = FPaths::ProjectDir() / TEXT("Evaluation/data") / File;
 			const bool bOk = FFileHelper::SaveStringToFile(Csv, *Path);
@@ -121,14 +160,24 @@ namespace
 		bool Tick(float Dt)
 		{
 			UWorld* W = World.Get();
-			if (!W) { EndLevel(); return false; }
+			if (!W) { EndLevel(); RestoreDevOverrides(); return false; }
 
 			if (LevelIdx < 0)
 			{
 				Csv = TEXT("config,scenario,variant,n_explosions,n_objects,grid_cells,cell_cm,")
 				      TEXT("fps,frame_ms,mem_mb,solver_ms,voxel_ms,break_events,active_explosions\n");
+				ApplyDevOverridesForScenario();
 				LevelIdx = 0;
 				BeginLevel();
+				return true;
+			}
+
+			// inter-level teardown delay: wait for the prior level's actors to finish EndPlay
+			// (StopSolverWorker + UnregisterAcousticLead) before the next level detonates, so a new blast
+			// cannot cluster with / contend against a leftover grid from the level just ended.
+			if (CooldownLeft > 0)
+			{
+				if (--CooldownLeft == 0) { BeginLevel(); }
 				return true;
 			}
 
@@ -160,7 +209,7 @@ namespace
 			{
 				EndLevel();
 				if (++LevelIdx >= Levels.Num()) { Finish(); return false; }
-				BeginLevel();
+				CooldownLeft = 4;   // teardown frames before the next level detonates (see cooldown above)
 			}
 			return true;
 		}
