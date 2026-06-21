@@ -120,9 +120,12 @@ def valid_acoustic(df):
     return df.reset_index(drop=True)
 
 
-def load_perf(scenario, config):
-    """Incarca + curata (plafon eliminat) un CSV de performanta: bench_<scenario>_<config>.csv."""
-    return clean_perf(load_csv(DATA / f"bench_{scenario}_{config}.csv"))
+def load_perf(scenario, config, require_acoustic=False):
+    """Incarca + curata (plafon eliminat) un CSV de performanta: bench_<scenario>_<config>.csv.
+    require_acoustic=True pastreaza doar nivelele cu pas acustic real masurat (vezi valid_acoustic);
+    pe GPU e no-op (acolo voxel_ms e ~0 prin constructie), deci GPU pastreaza toate nivelele."""
+    df = clean_perf(load_csv(DATA / f"bench_{scenario}_{config}.csv"))
+    return valid_acoustic(df) if require_acoustic else df
 
 
 def save(fig, name, section=""):

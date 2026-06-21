@@ -10,8 +10,8 @@ from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 (înregistrează proiecți
 
 
 def main():
-    cpu = load_perf("grid", "cpu")
-    gpu = load_perf("grid", "gpu")
+    cpu = load_perf("grid", "cpu", require_acoustic=True)
+    gpu = load_perf("grid", "gpu", require_acoustic=True)
     present = [(d, l) for d, l in [(cpu, "CPU"), (gpu, "GPU")] if d is not None]
     if not present:
         print("  grila 3D: lipsesc CSV-urile - rulează RX.Bench.Grid pe CPU și GPU")

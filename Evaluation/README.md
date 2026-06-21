@@ -221,17 +221,41 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
   dataset, so a single reference is fine here — say so.
 
 **Performance** (`graphs/performanta/`, after the PIE runs)
+
+> **Data cleaning the plots apply automatically** (in `scripts/_common.py`):
+> 1. **Capped frames are dropped.** Frames pinned to a refresh/VSync cap (`frame_ms ≈ 1000/Hz`, e.g.
+>    8.333 ms = 120 Hz) are not real load. If a *level* is majority-capped it is dropped entirely (so a
+>    median isn't computed from a few stray frames). This only targets caps **above** any real load here,
+>    so genuine ~60 FPS data is never touched. **This does not replace killing the cap** — re-run with the
+>    cap truly off; cleaning is a safety net, not a fix.
+> 2. **Skipped-acoustic CPU levels are dropped** from the scaling/grid/heatmap curves: when an explosion is
+>    present but `voxel_ms = 0` on **CPU**, the acoustic solver hit its voxel-cell budget and was **skipped**
+>    — that level is not a valid full-sim sample (its FPS would be lower if the solver had run), so it is
+>    excluded. **GPU is exempt:** there `voxel_ms ≈ 0` *by design* (the acoustic step runs on the card, off
+>    the game thread), so GPU keeps all levels and its acoustic cost is read from `frame_ms` instead.
+> Consequence with the current run: the **CPU** acoustic curves are short (explosions ≈ 1–5; the budget
+> skips kick in past that) while **GPU** spans the full sweep. Re-run after raising the per-run voxel budget
+> (or document the skip as a CPU scalability limit) to extend the CPU curves.
+
 - `perf_obiecte.png` / `perf_explozii.png` — FPS + memory vs object / explosion count, **CPU vs GPU**, with
-  the 60 FPS line. *Read:* where a curve crosses 60 FPS = the **max load sustainable in real time**; GPU
-  should sit above CPU. *Takeaway:* states the real-time capacity.
+  the 60 FPS line. *Read:* where a curve crosses 60 FPS = the **max load sustainable in real time**. *Note:*
+  the CPU explosion curve is shorter (acoustic budget skip, see above); compare CPU vs GPU only over the
+  shared range.
 - `perf_ambele_fps.png` — heatmap of FPS over (explosions × objects). *Read:* the green region = real-time
   envelope.
 - `perf_grila_3d.png` — FPS vs voxel grid size × cell size (CPU & GPU surfaces). *Read:* finer cells / bigger
-  grids cost FPS; GPU surface stays higher. *Takeaway:* the realism (resolution) ↔ performance trade-off.
-- `perf_defalcare_cadru.png` — frame-time split (analytic solver / voxel step / rest). *Read:* where the time
-  goes; the voxel (acoustic) bar is the cost of geometry awareness.
-- `perf_compromis_hibrid.png` — analytic-only vs analytic+acoustic frame time. *Takeaway:* **the middle-ground
-  thesis in numbers** — the ms added by the acoustic method for the realism it buys.
+  grids cost FPS. *Note:* the GPU frame cost here is roughly **flat ~39 ms** regardless of grid — a fixed
+  per-detonation dispatch/readback overhead that dominates at these sizes, so **CPU beats GPU in this
+  regime** (GPU only pays off at much larger grids — a legitimate finding to state).
+- `perf_defalcare_cadru.png` — frame-time split (analytic solver / voxel step / rest), busiest level.
+  *Read:* on **CPU** the red "voxel" slice is the acoustic cost on the game thread. On **GPU there is no
+  voxel slice** — the acoustic step runs on the card, so its cost is folded into `frame_ms` ("restul"); the
+  annotation says so, and **bars are comparable by total height**.
+- `perf_compromis_hibrid.png` — analytic-only vs analytic+acoustic **total frame time** (so GPU acoustic is
+  included). *Takeaway:* **the middle-ground thesis in numbers** — the ms the acoustic method adds for the
+  realism it buys (the `full − analytic_only` gap). *Caveat:* the current CPU A/B is within noise (the
+  harness perf-sample doesn't cleanly separate the two variants when explosions cluster) — trust the GPU
+  gap, and re-run after the per-variant attribution fix for a clean CPU number.
 
 ## Citations for the comparison models (add to the .bib)
 `kinney2013explosive`, `brode1959blast` (already present); plus:

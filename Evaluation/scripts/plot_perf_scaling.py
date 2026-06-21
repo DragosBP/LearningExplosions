@@ -17,8 +17,8 @@ def _agg(df, by):
 
 
 def line_scenario(stem, xcol, xlabel, title, out):
-    cpu = load_perf(stem, "cpu")
-    gpu = load_perf(stem, "gpu")
+    cpu = load_perf(stem, "cpu", require_acoustic=True)
+    gpu = load_perf(stem, "gpu", require_acoustic=True)
     if cpu is None and gpu is None:
         print(f"  {stem}: lipsesc CSV-urile - rulează RX.Bench.{stem} pe CPU și GPU")
         return
@@ -36,8 +36,8 @@ def line_scenario(stem, xcol, xlabel, title, out):
 
 
 def heatmap_both():
-    cpu = load_perf("both", "cpu")
-    gpu = load_perf("both", "gpu")
+    cpu = load_perf("both", "cpu", require_acoustic=True)
+    gpu = load_perf("both", "gpu", require_acoustic=True)
     present = [(d, l) for d, l in [(cpu, "CPU"), (gpu, "GPU")] if d is not None]
     if not present:
         print("  ambele: lipsesc CSV-urile - rulează RX.Bench.Both pe CPU și GPU")
