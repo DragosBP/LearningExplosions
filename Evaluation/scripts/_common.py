@@ -56,6 +56,75 @@ def load_csv(path, comment="#"):
     return df
 
 
+# --- Curatarea datelor de performanta -------------------------------------------------------------
+# Plafoane de refresh/VSync de respins: cadrele fixate la 1000/Hz sunt artefact (FPS plafonat), nu
+# incarcare reala. Listam doar plafoane PESTE orice incarcare reala de aici (~80 FPS la gol), ca sa
+# nu stergem din greseala cadre legitime de ~60 FPS.
+PERF_CAPS_HZ = (120.0, 144.0, 240.0)
+
+# Coloanele care identifica un NIVEL (toate randurile unui nivel le impart); restul sunt masuratori.
+LEVEL_KEYS = ["config", "scenario", "variant", "n_explosions", "n_objects", "grid_cells", "cell_cm"]
+
+
+def capped_mask(df, eps=0.06):
+    """Masca booleana: cadrele fixate la un plafon de refresh (frame_ms ~ 1000/Hz)."""
+    m = pd.Series(False, index=df.index)
+    if "frame_ms" in df.columns:
+        for hz in PERF_CAPS_HZ:
+            m |= (df["frame_ms"] - 1000.0 / hz).abs() < eps
+    return m
+
+
+def drop_capped(df, eps=0.06):
+    """Elimina cadrele individuale fixate la un plafon de refresh (frame_ms ~ 1000/Hz)."""
+    if df is None or "frame_ms" not in df.columns:
+        return df
+    return df[~capped_mask(df, eps)]
+
+
+def clean_perf(df, max_capped_frac=0.5, min_frames=6):
+    """Curatare SIGURA pentru orice metrica. Elimina cadrele plafonate, dar e CONSTIENTA DE NIVEL:
+      - daca un nivel e plafonat MAJORITAR (peste max_capped_frac), eliminam tot nivelul (altfel
+        mediana ar fi calculata din cateva cadre rebele - inselator);
+      - altfel eliminam doar cadrele plafonate;
+      - eliminam si nivelele ramase cu prea putine cadre valide (min_frames).
+    FPS/memorie/frame_ms raman valide chiar daca pasul acustic a fost sarit -> NU le eliminam aici."""
+    if df is None:
+        return None
+    capped = capped_mask(df)
+    keys = [k for k in LEVEL_KEYS if k in df.columns]
+    if keys and len(df):
+        # dropna=False: 'variant' e gol (NaN) la scenariile non-hibrid; altfel acele randuri ar
+        # capata NaN la transform si ar fi eliminate toate.
+        frac = df.assign(_c=capped).groupby(keys, dropna=False)["_c"].transform("mean")
+        keep = (frac <= max_capped_frac) & (~capped)
+        df = df[keep]
+        if len(df):
+            cnt = df.groupby(keys, dropna=False)["frame_ms"].transform("size")
+            df = df[cnt >= min_frames]
+    else:
+        df = df[~capped]
+    return df.reset_index(drop=True)
+
+
+def valid_acoustic(df):
+    """Pastreaza doar randurile cu o masuratoare acustica reala pe firul de joc (CPU, voxel_ms>0).
+    De folosit DOAR pentru graficele de cost acustic (defalcare pe etape), nu pentru FPS/memorie.
+    GPU e exceptat: pasul acustic ruleaza pe placa video (in afara firului de joc), deci voxel_ms
+    e ~0 prin constructie - costul apare in frame_ms."""
+    if df is None:
+        return df
+    cfg = str(df["config"].iloc[0]) if ("config" in df.columns and len(df)) else ""
+    if cfg == "cpu" and {"voxel_ms", "n_explosions"} <= set(df.columns):
+        df = df[~((df["n_explosions"] > 0) & (df["voxel_ms"] <= 0.0))]
+    return df.reset_index(drop=True)
+
+
+def load_perf(scenario, config):
+    """Incarca + curata (plafon eliminat) un CSV de performanta: bench_<scenario>_<config>.csv."""
+    return clean_perf(load_csv(DATA / f"bench_{scenario}_{config}.csv"))
+
+
 def save(fig, name, section=""):
     """Salveaza figura in graphs/<section>/ (sectiunea testata: acuratete, performanta...)."""
     folder = OUT / section if section else OUT

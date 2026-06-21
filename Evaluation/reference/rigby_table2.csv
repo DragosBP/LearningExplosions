@@ -1,0 +1,11 @@
+# Reference throw / blast-loading values used to calibrate the throw model (VelocityGain).
+# SOURCE: Rigby, Tyas, Bennett, Clarke, Fay (2014), "The negative phase of the blast load",
+#         Int. J. Protective Structures 5(1), Table 2. FILL/VERIFY each value from the paper.
+# 'computed' is produced by the Dump_ThrowCalibration test (data/throw_calibration.csv); this file holds the
+# REFERENCE column the Python script plots against. Leave 'reference' EMPTY until sourced.
+# unit: state the quantity + unit (e.g. "i- [kPa*ms]" or "v [m/s]"). Lines starting with '#' are ignored.
+case,Z,reference,unit,note
+A,0.5,,,fill from Rigby 2014 Table 2
+B,1.0,,,fill from Rigby 2014 Table 2
+C,2.0,,,fill from Rigby 2014 Table 2
+D,5.0,,,fill from Rigby 2014 Table 2

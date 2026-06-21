@@ -1,0 +1,16 @@
+# Reference peak-overpressure / positive-impulse / positive-duration vs scaled distance Z (m/kg^(1/3)).
+# Units: Pso_kPa = peak overpressure [kPa]; i_plus_kPa_ms = positive (diffraction) impulse [kPa*ms] for 1 kg TNT;
+#        tplus_ms = positive-phase duration [ms] for 1 kg TNT. geometry: freeair (spherical) | surface (hemispherical).
+# SOURCE: fill/verify from the cited standard (Kinney & Graham 1985 for freeair; Kingery-Bulmash 1984 / Swisdak 1994
+#         simplified / UFC 3-340-02 for surface). The seeded rows below are the well-known anchor points the
+#         test-suite asserts; densify with the published tabulation before final submission.
+# Lines starting with '#' are ignored by the Python loader. Leave a cell EMPTY if you do not have that value yet.
+geometry,Z,Pso_kPa,i_plus_kPa_ms,tplus_ms
+freeair,1.0,1009,,
+freeair,2.0,207.8,,
+freeair,5.0,,,
+freeair,10.0,,,
+surface,1.0,1354,,
+surface,2.0,,,
+surface,5.0,,,
+surface,10.0,,,

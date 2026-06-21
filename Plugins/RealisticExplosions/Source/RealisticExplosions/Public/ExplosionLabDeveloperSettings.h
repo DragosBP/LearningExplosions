@@ -80,16 +80,6 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Multi-blast", meta = (ClampMin = "0.0", Units = "s"))
 	double AcousticClusterWindow_s = 0.1;
 
-	/** weakly-nonlinear shock-on-shock: overlapping blast fields AMPLIFY (Mach stem)
-	 *  instead of just summing. Opt-in -- default off keeps the linear solver as the reference oracle. */
-	UPROPERTY(EditAnywhere, config, Category = "Multi-blast")
-	bool bNonlinearShockOnShock = false;
-
-	/** strength of the nonlinear stiffness bump (0 = linear; ~0.5 weak). Kept small +
-	 *  internally clamped so the local sound speed stays CFL-stable. */
-	UPROPERTY(EditAnywhere, config, Category = "Multi-blast", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	double NonlinearStrength = 0.5;
-
 	/** Master gate for ALL plugin debug draws. When false, every component's debug visualization is
 	 *  suppressed regardless of its per-instance debug flags (one switch to silence the screen). */
 	UPROPERTY(EditAnywhere, config, Category = "Debug")

@@ -3,7 +3,7 @@
 Intrare:  data/bench_objects_<cpu|gpu>.csv, bench_explosions_<cpu|gpu>.csv, bench_both_<cpu|gpu>.csv
 Ieșire:   graphs/performanta/perf_obiecte.png, perf_explozii.png, perf_ambele_fps.png
 """
-from _common import load_csv, save, COL_CPU, COL_GPU
+from _common import load_perf, save, COL_CPU, COL_GPU
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -17,8 +17,8 @@ def _agg(df, by):
 
 
 def line_scenario(stem, xcol, xlabel, title, out):
-    cpu = load_csv(f"../data/bench_{stem}_cpu.csv")
-    gpu = load_csv(f"../data/bench_{stem}_gpu.csv")
+    cpu = load_perf(stem, "cpu")
+    gpu = load_perf(stem, "gpu")
     if cpu is None and gpu is None:
         print(f"  {stem}: lipsesc CSV-urile - rulează RX.Bench.{stem} pe CPU și GPU")
         return
@@ -36,8 +36,8 @@ def line_scenario(stem, xcol, xlabel, title, out):
 
 
 def heatmap_both():
-    cpu = load_csv("../data/bench_both_cpu.csv")
-    gpu = load_csv("../data/bench_both_gpu.csv")
+    cpu = load_perf("both", "cpu")
+    gpu = load_perf("both", "gpu")
     present = [(d, l) for d, l in [(cpu, "CPU"), (gpu, "GPU")] if d is not None]
     if not present:
         print("  ambele: lipsesc CSV-urile - rulează RX.Bench.Both pe CPU și GPU")

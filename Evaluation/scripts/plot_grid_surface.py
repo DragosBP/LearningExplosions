@@ -3,15 +3,15 @@
 Intrare:  data/bench_grid_<cpu|gpu>.csv  (coloane: cell_cm, grid_cells, fps, frame_ms, ...)
 Ieșire:   graphs/performanta/perf_grila_3d.png
 """
-from _common import load_csv, save
+from _common import load_perf, save
 import matplotlib.pyplot as plt
 import numpy as np
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 (înregistrează proiecția 3d)
 
 
 def main():
-    cpu = load_csv("../data/bench_grid_cpu.csv")
-    gpu = load_csv("../data/bench_grid_gpu.csv")
+    cpu = load_perf("grid", "cpu")
+    gpu = load_perf("grid", "gpu")
     present = [(d, l) for d, l in [(cpu, "CPU"), (gpu, "GPU")] if d is not None]
     if not present:
         print("  grila 3D: lipsesc CSV-urile - rulează RX.Bench.Grid pe CPU și GPU")

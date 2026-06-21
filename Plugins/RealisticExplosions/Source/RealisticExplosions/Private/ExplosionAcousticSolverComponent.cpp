@@ -437,13 +437,6 @@ void UExplosionAcousticSolverComponent::BuildAndVoxelize(const FVector& Center, 
 	// (the ground plane below + voxelized walls) still reflect via the Solid mask -- only the box absorbs.
 	Solver.SetAbsorbingBoundaries(bOpenBoundaries);
 
-	// weakly-nonlinear shock-on-shock (opt-in via Project Settings). Only MATTERS where
-	// pressures are high -- i.e. overlapping simultaneous blasts in the shared grid; default off = linear.
-	{
-		const UExplosionLabDeveloperSettings* Settings = UExplosionLabDeveloperSettings::Get();
-		Solver.SetNonlinear(Settings->bNonlinearShockOnShock, Settings->NonlinearStrength);
-	}
-
 	// Enable both the DIFFRACTION (linear, positive-pressure) and DRAG (quadratic, momentum-flux) terms in
 	// the per-cell impulse field. ApplyFieldImpulses uses that field only for GEOMETRY (direction + a 0..1
 	// shielding factor, normalized by the per-radius free-field envelope), so the absolute gain cancels --
