@@ -1,8 +1,9 @@
 """Extrage rezultatele de paritate GPU vs CPU din log-ul UE -> data/gpu_parity.csv.
 
 Ruleaza in PIE comenzile (vezi WINDOWS_HANDOFF_C_D.md):
-  RX.GPUParity   RX.GPUBlastParity   RX.GPUImpulseParity   RX.GPUStreamParity   RX.GPUSmokeTest
+  RX.GPUParity   RX.GPUBlastParity   RX.GPUImpulseParity   RX.GPUSmokeTest
 apoi da log-ul acestui script. Fara argument, cauta cel mai recent <Proiect>/Saved/Logs/*.log.
+(Paritatea de streaming, RX.GPUStreamParity, nu e inclusa in raport.) Etichetele cazurilor sunt in romana.
 
   python make_gpu_parity_csv.py [cale/catre/log.log]
 
@@ -29,13 +30,19 @@ PATTERNS = [
     (re.compile(rf"RX GPU impulse parity \[(?P<case>[^\]]+)\] (?P<pass>PASS|FAIL): (?P<dim>\d+)\^3, "
                 rf"(?P<steps>\d+) steps -> impulse peakJ={NUM} relErr=(?P<relJ>{NUM}) \| "
                 rf"probe peak={NUM} relErr=(?P<relP>{NUM})"),
-     "Impuls + sonda", 1e-3, True),
-    (re.compile(rf"RX GPU stream parity \[(?P<case>[^\]]+)\] (?P<pass>PASS|FAIL): (?P<dim>\d+)\^3, "
-                rf"(?P<steps>\d+) steps -> impulse relErr=(?P<relJ>{NUM}), pressure relErr=(?P<relP>{NUM})"),
-     "Streaming", 1e-5, True),
+     "Impuls + presiune", 1e-3, True),
     (re.compile(r"RX GPU smoke test: (?P<pass>PASS|FAIL)"),
      "Smoke test", None, "smoke"),
 ]
+# (Paritatea de streaming, RX.GPUStreamParity, e exclusa intentionat din raport.)
+
+# Etichete de caz in romana (logul UE le emite in engleza).
+CASE_RO = {
+    "air": "aer", "slab": "perete rigid",
+    "sphere": "sferic", "cylinder": "cilindric",
+    "sphere-linear": "sferic-liniar", "cylinder-linear": "cilindric-liniar",
+    "sphere-nonlinear": "sferic-neliniar", "cylinder-nonlinear": "cilindric-neliniar",
+}
 
 
 def newest_log():
@@ -58,13 +65,14 @@ def main():
                 rows.append((test, "compute readback", "", "", "", passed)); continue
             steps = g["steps"]
             tol = tol_fixed if tol_fixed is not None else float(g["tol"])
+            case_ro = CASE_RO.get(g["case"], g["case"])
             if mode is True:  # doua erori -> doua randuri
                 for suffix, key in [("impuls", "relJ"), ("presiune", "relP")]:
                     rel = float(g[key])
-                    rows.append((test, f"{g['case']} - {suffix}", steps, rel, tol, rel < tol))
+                    rows.append((test, f"{case_ro} - {suffix}", steps, rel, tol, rel < tol))
             else:
                 rel = float(g["rel"])
-                rows.append((test, g["case"], steps, rel, tol, rel < tol))
+                rows.append((test, case_ro, steps, rel, tol, rel < tol))
 
     if not rows:
         print(f"  [atentie] nicio linie de paritate gasita in {log.name}. Ai rulat comenzile RX.GPU* in PIE?")

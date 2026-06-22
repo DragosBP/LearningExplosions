@@ -166,7 +166,7 @@ Proves the GPU acoustic backend is numerically equivalent to the CPU reference (
 performance claim with "GPU is also correct"). In PIE run the five commands, then **parse the log
 automatically** (no hand-transcription):
 ```
-RX.GPUParity   RX.GPUBlastParity   RX.GPUImpulseParity   RX.GPUStreamParity   RX.GPUSmokeTest
+RX.GPUParity   RX.GPUBlastParity   RX.GPUImpulseParity   RX.GPUSmokeTest
 ```
 Then: `python scripts/make_gpu_parity_csv.py [path\to\Saved\Logs\*.log]` → writes `data/gpu_parity.csv`
 (`test,case,steps,rel_error,tolerance,pass`); `python scripts/plot_gpu_parity.py` (or `run_all.py`) →
@@ -274,11 +274,12 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
 - `perf_ambele_fps.png` — heatmap of FPS over (explosions × objects). *Reads:* monotonic — best case
   1 expl/0 obj ≈ 127 FPS (CPU), worst 8 expl/800 obj ≈ 38 FPS; GPU is higher in the heavy corner
   (8/800 ≈ 44 vs 38), consistent with the crossover. The green region = the real-time (≥ 60 FPS) envelope.
-- `perf_grila_3d.png` — FPS vs voxel **grid size × cell size** (CPU & GPU surfaces). *Reads:* the realism ↔
-  cost trade-off — coarse 50 cm grid ≈ 113 FPS, fine 25 cm / 262k cells ≈ 62 FPS (CPU). **GPU wins at the
-  largest grid** (15 cm / 1.2M cells: GPU ≈ 60 vs CPU ≈ 45 FPS — and the CPU *skips* that grid's acoustic
-  step on its budget), while CPU is competitive at small grids. *Takeaway:* GPU pays off exactly where it
-  should — large, fine fields.
+- `perf_grila_3d.png` — **heatmap** of FPS over **cell size × grid extent** (CPU & GPU), FPS + cell count
+  annotated per tile. *Reads:* the realism ↔ cost trade-off — coarse 50 cm grid ≈ 113 FPS down to ≈ 49 FPS
+  at 149k cells (CPU). **GPU wins at the largest grids** (15 cm / 1.2M cells: GPU ≈ 60 FPS while CPU *skips*
+  it entirely on its voxel budget — shown as "sărit"); at small grids CPU is competitive. *Takeaway:* GPU
+  pays off exactly where it should — large, fine fields. (Filename still says `_3d` for back-compat; it's a
+  heatmap now.)
 - `perf_defalcare_cadru.png` — frame-time split (analytic solver / voxel step / rest), busiest level.
   *Reads:* the analytic solver is tiny (~0.1–0.5 ms); on **CPU** the red "voxel" slice is the acoustic cost
   on the game thread. On **GPU there is no voxel slice** — the acoustic step runs on the card, so its cost is

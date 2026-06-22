@@ -28,7 +28,6 @@ RX.GPUSmokeTest
 RX.GPUParity
 RX.GPUBlastParity
 RX.GPUImpulseParity
-RX.GPUStreamParity
 ```
 Each logs one line per case plus an `... OVERALL: PASS/FAIL`. What they check:
 | Command | Cases | Tolerance | Checks |
@@ -37,7 +36,9 @@ Each logs one line per case plus an `... OVERALL: PASS/FAIL`. What they check:
 | `RX.GPUParity` | air, slab | 1e-2 | core FDTD leapfrog CPU vs GPU (slab exercises the rigid-wall/Solid mask) |
 | `RX.GPUBlastParity` | sphere/cylinder × linear/nonlinear | 1e-3 lin / 1e-2 nonlin | full blast field injection |
 | `RX.GPUImpulseParity` | sphere, cylinder | 1e-3 | momentum-flux impulse **and** the probe pressure |
-| `RX.GPUStreamParity` | sphere, cylinder | 1e-5 | the streamed (multi-frame) GPU path vs a single-graph dispatch |
+
+> `RX.GPUStreamParity` (streamed vs single-graph) is intentionally **excluded** from the report — the parser
+> skips it. You can still run it as a sanity check, but it won't appear in `gpu_parity.csv`.
 
 > If any line says **"GPU dispatch failed"**, the RHI/compute path isn't available — make sure you're on
 > the DX12 editor (it is by default here) and the GPU isn't disabled. On the working setup every case PASSes

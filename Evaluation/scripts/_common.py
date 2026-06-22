@@ -128,12 +128,15 @@ def load_perf(scenario, config, require_acoustic=False):
     return valid_acoustic(df) if require_acoustic else df
 
 
-def save(fig, name, section=""):
-    """Salveaza figura in graphs/<section>/ (sectiunea testata: acuratete, performanta...)."""
+def save(fig, name, section="", tight=True):
+    """Salveaza figura in graphs/<section>/ (sectiunea testata: acuratete, performanta...).
+    tight=False: sare peste tight_layout + crop-ul bbox 'tight' (care taie etichetele 3D, ex. axa z) -
+    in acel caz controlezi marginile manual prin subplots_adjust inainte de apel."""
     folder = OUT / section if section else OUT
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / name
-    fig.tight_layout()
-    fig.savefig(out, dpi=DPI, bbox_inches="tight")
+    if tight:
+        fig.tight_layout()
+    fig.savefig(out, dpi=DPI, bbox_inches="tight" if tight else None)
     plt.close(fig)
     print(f"  -> {out.relative_to(ROOT)}")
