@@ -1,16 +1,49 @@
 # Reference peak-overpressure / positive-impulse / positive-duration vs scaled distance Z (m/kg^(1/3)).
-# Units: Pso_kPa = peak overpressure [kPa]; i_plus_kPa_ms = positive (diffraction) impulse [kPa*ms] for 1 kg TNT;
-#        tplus_ms = positive-phase duration [ms] for 1 kg TNT. geometry: freeair (spherical) | surface (hemispherical).
-# SOURCE: fill/verify from the cited standard (Kinney & Graham 1985 for freeair; Kingery-Bulmash 1984 / Swisdak 1994
-#         simplified / UFC 3-340-02 for surface). The seeded rows below are the well-known anchor points the
-#         test-suite asserts; densify with the published tabulation before final submission.
-# Lines starting with '#' are ignored by the Python loader. Leave a cell EMPTY if you do not have that value yet.
+# Units: Pso_kPa = peak (incident) overpressure [kPa]; i_plus_kPa_ms = positive (incident) impulse [kPa*ms]
+#        for 1 kg TNT; tplus_ms = positive-phase duration [ms] for 1 kg TNT.
+# geometry: freeair (spherical) | surface (hemispherical).
+#
+# SOURCES (independent of the plugin's own code -> a genuine cross-check, not self-comparison):
+#  surface: Kingery & Bulmash (1984), "Airblast Parameters from TNT Spherical Air Burst and Hemispherical
+#           Surface Burst", report ARBRL-TR-02555; simplified polynomials Swisdak (1994), "Simplified Kingery
+#           Airblast Calculations" (NSWC, DTIC ADA526744). Values computed with the `kingery-bulmash` Python
+#           package (implements the Swisdak coefficients; verified anchor Z=1 -> 1353.7 kPa == the 1354 seed).
+#  freeair: Pso from the Kinney & Graham (1985) correlation, "Explosive Shocks in Air", 2nd ed., Springer.
+#           (freeair i+/tplus left empty: the Kinney-Graham impulse constant is unverified -- see blast_models.py.)
+#
+# NOTE: the analytical method IMPLEMENTS Kingery-Bulmash for surface bursts, so "computed vs these anchors"
+#       is IMPLEMENTATION VALIDATION (does the code reproduce the standard?), per the README honesty note.
+#       The anchors here come from a SEPARATE implementation of the same standard, so agreement validates the
+#       code rather than being circular.
+# Lines starting with '#' are ignored by the Python loader. Empty cell = value not provided.
 geometry,Z,Pso_kPa,i_plus_kPa_ms,tplus_ms
+surface,0.2,17310,369.5,0.2434
+surface,0.3,10180,215.7,0.2223
+surface,0.5,4888,166.2,0.2807
+surface,0.75,2411,191.8,0.6686
+surface,1.0,1354,236.3,1.72
+surface,1.5,551.4,177.4,2.148
+surface,2.0,283.7,134.6,2.053
+surface,3.0,115.7,92.7,2.819
+surface,5.0,43.23,59.31,3.793
+surface,7.0,24.94,43.48,4.258
+surface,10.0,14.89,31.04,4.779
+surface,15.0,8.758,21.02,5.452
+surface,20.0,6.102,15.89,5.94
+surface,30.0,3.559,10.65,6.601
+surface,40.0,2.375,7.885,7.162
+freeair,0.2,16060,,
+freeair,0.3,9253,,
+freeair,0.5,4004,,
+freeair,0.75,1844,,
 freeair,1.0,1009,,
-freeair,2.0,207.8,,
-freeair,5.0,,,
-freeair,10.0,,,
-surface,1.0,1354,,
-surface,2.0,,,
-surface,5.0,,,
-surface,10.0,,,
+freeair,1.5,406.1,,
+freeair,2.0,207.9,,
+freeair,3.0,82.34,,
+freeair,5.0,29.24,,
+freeair,7.0,16.6,,
+freeair,10.0,9.985,,
+freeair,15.0,6.066,,
+freeair,20.0,4.393,,
+freeair,30.0,2.854,,
+freeair,40.0,2.121,,

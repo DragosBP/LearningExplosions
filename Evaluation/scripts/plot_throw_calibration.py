@@ -21,11 +21,19 @@ def main():
     if ref is not None and "reference" in ref.columns:
         rr = ref[ref["reference"].notna()]
         if len(rr):
-            ax.loglog(rr["Z"], rr["reference"], "o", color=COL_REF, label="Referință (Rigby Tab. 2)")
+            ax.loglog(rr["Z"], rr["reference"], "o", color=COL_REF,
+                      label="Rigby 2014, impuls negativ reflectat (ec.4)")
     ax.set_xlabel("Distanța scalată Z (m/kg^(1/3))")
     ax.set_ylabel("Impuls specific (kPa·ms)")
-    ax.set_title("Calibrarea aruncării vs. referință")
+    ax.set_title("Calibrarea aruncării (model) și impulsul negativ de referință")
     ax.legend()
+    # Avertisment de marime: referinta Rigby e impuls NEGATIV REFLECTAT (emisferic la sol), o marime
+    # DIFERITA de impulsul incident in camp liber al modelului de aruncare - context de forma, nu validare.
+    ax.text(0.5, -0.16,
+            "Referința Rigby = impuls negativ REFLECTAT (emisferic la sol); modelul = impuls INCIDENT în "
+            "câmp liber.\nMărimi diferite - curba Rigby e context de formă pentru termenul de sucțiune, nu o "
+            "validare directă.",
+            transform=ax.transAxes, ha="center", va="top", fontsize=8, color="#444444")
     save(fig, "calibrare_aruncare.png", section="acuratete")
 
 

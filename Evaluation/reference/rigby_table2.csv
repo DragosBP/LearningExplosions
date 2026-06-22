@@ -1,11 +1,32 @@
-# Reference throw / blast-loading values used to calibrate the throw model (VelocityGain).
-# SOURCE: Rigby, Tyas, Bennett, Clarke, Fay (2014), "The negative phase of the blast load",
-#         Int. J. Protective Structures 5(1), Table 2. FILL/VERIFY each value from the paper.
-# 'computed' is produced by the Dump_ThrowCalibration test (data/throw_calibration.csv); this file holds the
-# REFERENCE column the Python script plots against. Leave 'reference' EMPTY until sourced.
-# unit: state the quantity + unit (e.g. "i- [kPa*ms]" or "v [m/s]"). Lines starting with '#' are ignored.
+# Negative-phase blast reference from Rigby, Tyas, Bennett, Clarke, Fay (2014), "The Negative Phase of the
+# Blast Load", Int. J. Protective Structures 5(1):1-20, DOI 10.1260/2041-4196.5.1.1 (open access:
+# eprints.whiterose.ac.uk/78295). Values computed from the paper's published parameterisation, Eq. (4):
+#   i_r^-(Z) [kPa*ms, per W^(1/3), here W=1 kg] =
+#       -724 Z^2 + 445 Z + 553      (0.071 < Z <= 0.580)
+#        11.4 Z^2 - 315 Z + 752     (0.580 < Z <= 1.19)
+#        462 Z^-0.880               (1.19  < Z <= 5.25)
+#        434 Z^-0.842               (5.25  < Z <= 37.6)
+#   (verified against the paper's own datum: Z=10 -> 62 kPa*ms.)
+#
+# IMPORTANT QUANTITY CAVEAT: this is the NEGATIVE-phase, REFLECTED impulse for a HEMISPHERICAL SURFACE burst.
+# The throw-calibration test (data/throw_calibration.csv) computes a FREE-AIR, INCIDENT push/suction driver,
+# so this is NOT an apples-to-apples validation of the throw magnitude -- it is the published negative-phase
+# impulse curve, shown for SHAPE/ORDER-OF-MAGNITUDE context for the suction term and to cite the negative
+# phase in the thesis. (Rigby gives no free-air incident negative-impulse curve; Eqs 3-4 are reflected only.)
+# Eq.3 negative reflected peak underpressure p_r_min(Z) [kPa] is also tabulated below in the 'note' column.
+# Lines starting with '#' are ignored by the Python loader. (Keep cells comma-free: it is a CSV.)
 case,Z,reference,unit,note
-A,0.5,,,fill from Rigby 2014 Table 2
-B,1.0,,,fill from Rigby 2014 Table 2
-C,2.0,,,fill from Rigby 2014 Table 2
-D,5.0,,,fill from Rigby 2014 Table 2
+Z0.2,0.2,613.0,i_r-_kPa.ms_refl_hemisurface,p_r_min=101 kPa
+Z0.3,0.3,621.3,i_r-_kPa.ms_refl_hemisurface,p_r_min=101 kPa
+Z0.5,0.5,594.5,i_r-_kPa.ms_refl_hemisurface,p_r_min=101 kPa
+Z0.75,0.75,522.2,i_r-_kPa.ms_refl_hemisurface,p_r_min=97.2 kPa
+Z1.0,1.0,448.4,i_r-_kPa.ms_refl_hemisurface,p_r_min=86.1 kPa
+Z1.5,1.5,323.4,i_r-_kPa.ms_refl_hemisurface,p_r_min=56.7 kPa
+Z2.0,2.0,251.0,i_r-_kPa.ms_refl_hemisurface,p_r_min=39.9 kPa
+Z3.0,3.0,175.7,i_r-_kPa.ms_refl_hemisurface,p_r_min=24.9 kPa
+Z5.0,5.0,112.1,i_r-_kPa.ms_refl_hemisurface,p_r_min=15.1 kPa
+Z7.0,7.0,84.32,i_r-_kPa.ms_refl_hemisurface,p_r_min=10.9 kPa
+Z10.0,10.0,62.44,i_r-_kPa.ms_refl_hemisurface,p_r_min=7.68 kPa
+Z15.0,15.0,44.38,i_r-_kPa.ms_refl_hemisurface,p_r_min=5.17 kPa
+Z20.0,20.0,34.84,i_r-_kPa.ms_refl_hemisurface,p_r_min=3.90 kPa
+Z30.0,30.0,24.76,i_r-_kPa.ms_refl_hemisurface,p_r_min=2.62 kPa

@@ -15,33 +15,26 @@ Evaluation/
     calitativ/   qualitative screenshots (you save these here)
 ```
 
-## Test machines
-The **accuracy** dumps and the **performance** benchmarks were run on different machines (see why below).
-State both in the thesis; the performance graphs belong to the Windows box.
+## Test machine (one PC, dual-boot)
+All runs were on a **single machine** — only the OS/RHI differed by task (see why below). The GPU
+performance findings (incl. the CPU↔GPU crossover) are therefore relative to a **GTX 1660 (6 GB)**.
 
-**Accuracy (headless, `-nullrhi`) — Linux box:**
 | | |
 |---|---|
 | CPU | AMD Ryzen 7 3700X, 8C/16T |
 | RAM | 16 GB |
-| GPU | NVIDIA GeForce GTX 1660 (6 GB), driver 595.71.05 |
-| OS  | Ubuntu 24.04.4 LTS, kernel 6.17 |
+| GPU | NVIDIA GeForce GTX 1660 (6 GB) |
 | Engine | Unreal Engine 5.7 |
+| Display | 144 Hz (frame-rate smoothing disabled in `DefaultEngine.ini` → FPS uncapped) |
 
-**Performance (PIE, FPS/memory, CPU & GPU) — Windows box (DX12):**
-| | |
-|---|---|
-| CPU | _TODO — fill in_ |
-| RAM | _TODO — fill in_ |
-| GPU | _TODO — fill in (the model matters: the CPU↔GPU crossover findings are relative to it)_ |
-| OS  | Windows _TODO_ |
-| Engine / RHI | Unreal Engine 5.7, **DirectX 12** |
-| Display | 144 Hz (frame-rate smoothing disabled in `DefaultEngine.ini` so FPS is uncapped) |
+- **Accuracy** dumps: **Ubuntu 24.04.4** (kernel 6.17), headless `-nullrhi` — no GPU needed; pure math, so
+  platform-independent.
+- **Performance** + GPU parity + qualitative: **Windows 11**, **DirectX 12** RHI.
 
-> **Why two machines:** the Linux box's GTX 1660 + 595.71.05 *open* driver crashes UE 5.7 **Vulkan**
-> (Xid 109) in PIE, and its frame rate couldn't be reliably uncapped. The performance runs therefore moved
-> to Windows, which uses the **DX12** RHI (no Vulkan crash) and where the cap is cleanly off. The accuracy
-> dumps are pure math (`-nullrhi`), so the Linux numbers are platform-independent and were kept.
+> **Why two OSes on one box:** under Linux the GTX 1660 + 595.71.05 *open* driver crashes UE 5.7 **Vulkan**
+> (Xid 109) in PIE and the frame rate wouldn't uncap; **Windows 11 / DX12** has no such crash and uncaps
+> cleanly, so the PIE/GPU work ran there. The accuracy dumps are `-nullrhi` (pure math), so they stayed on
+> Linux and are platform-independent.
 
 ## Prerequisites
 - Python deps: `pip install -r scripts/requirements.txt`
@@ -218,9 +211,12 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
   uncertainty, not an implementation error. Pair with `tabel_pso_modele.tex`.
 - `tabel_pso_modele.tex` / `pso_model_comparison.csv` — the same comparison as numbers at Z = 1,2,5,10 with
   the inter-model spread (≈ 89% at Z=1 → ≈ 17% at Z=10). *Takeaway:* quantifies the agreement.
-- `acuratete_pso_surface.png` — surface (Kingery-Bulmash) curve through the KB **reference anchors**. *Read:*
-  the curve passes through the anchors → the implementation reproduces the standard. Densify
-  `reference/kingery_bulmash.csv` for a fuller check.
+- `acuratete_pso_surface.png` — surface (Kingery-Bulmash) curve through **15 independent KB anchors**
+  (Z = 0.2–40, from `reference/kingery_bulmash.csv`, computed via the `kingery-bulmash` package = Swisdak
+  1994 coefficients, an implementation *separate* from the plugin's). *Read:* the curve passes through every
+  anchor — the code reproduces the KB standard to **median 0.1 % error (max 0.4 %)**. Since the analytical
+  method *implements* KB, this is **implementation validation** against an independent KB implementation
+  (not circular). Cite `kingery1984airblast` / `swisdak1994simplified`.
 - `acuratete_fdtd_vs_analitic.png` — FDTD momentum-flux decay vs the **ideal 1/R² spherical-spreading law**;
   error ≤ ~2.3%. *Takeaway:* the **numerical solver reproduces spherical spreading** (it is accurate for
   linear propagation). It is NOT compared to Kinney-Graham on purpose (the faster near-field decay there is
@@ -239,9 +235,12 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
   implementation reproduces its cited source (validation, since the code *implements* Karlos). Reflected-b
   anchors (3.70/3.69) could be added with a rebuild if you want them too.
 - `calibrare_aruncare.png` — **calibration, not accuracy validation**: i+ vs the net throw impulse i_net.
-  The **Rigby reference points appear only once you fill `reference/rigby_table2.csv`.** *Read:* near field
-  the quadratic drag dominates (i_net ≫ i+); they converge far field. Calibration legitimately uses one
-  dataset, so a single reference is fine here — say so.
+  *Read:* near field the quadratic drag dominates (i_net ≫ i+); they converge far field. The green dots are
+  **Rigby 2014 Eq.4 negative reflected impulse** (`reference/rigby_table2.csv`, 14 anchors, Z = 0.2–30,
+  verified vs the paper's Z=10 → 62 kPa·ms). ⚠️ **Quantity caveat:** Rigby's curve is the *negative,
+  reflected* impulse for a *hemispherical surface* burst, whereas the model curves are *free-air incident* —
+  a **different quantity**, shown for negative-phase shape/order-of-magnitude context (and to cite the
+  negative phase, `rigby2014negative`), **not** a direct magnitude validation. The plot annotation says so.
 
 **Performance** (`graphs/performanta/`, after the PIE runs)
 
@@ -290,17 +289,14 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
   ms on GPU** (~102 → ~96 FPS). *Takeaway:* **the middle-ground thesis in numbers** — geometry-aware
   acoustics cost only a few percent of frame time for the realism they buy.
 
-## Citations for the comparison models (add to the .bib)
-`kinney2013explosive`, `brode1959blast` (already present); plus:
-```bibtex
-@inproceedings{mills1987design, author={Mills, C. A.},
-  title={The design of concrete structures to resist explosions and weapon effects},
-  booktitle={Proc. 1st Int. Conf. on Concrete for Hazard Protection}, year={1987}, pages={61--73}}
-@book{sadovskiy2004geophysics, author={Sadovskiy, M. A.},
-  title={Geophysics of Explosions: Selected Works}, publisher={Nauka}, year={2004}}
-@book{henrych1979dynamics, author={Henrych, J.},
-  title={The Dynamics of Explosion and Its Use}, publisher={Elsevier}, address={Amsterdam}, year={1979}}
-```
+## Citations to add to the thesis .bib
+Ready-to-paste entries are in **`references_to_add.bib`** (the thesis .bib isn't in this repo). Already
+present in your bib: `kinney2013explosive`, `brode1959blast`, `karlos2016analysis`. The file adds:
+- `mills1987design`, `sadovskiy2004geophysics`, `henrych1979dynamics` — the overpressure correlations
+  overlaid in `acuratete_pso_freeair.png` / `tabel_pso_modele.tex`.
+- `kingery1984airblast`, `swisdak1994simplified` — source of the densified **surface (hemispherical)
+  anchors** in `reference/kingery_bulmash.csv` (15 anchors, Z = 0.2–40; the code reproduces them to
+  median 0.1% error → implementation validation).
 
 ## Results (fill after the runs)
 ### Accuracy
@@ -309,7 +305,7 @@ Files are grouped by section: **Accuracy** graphs live in `graphs/acuratete/`, *
 | FDTD vs 1/R^2 spherical spreading (max rel. error) | ~2% |
 | Computed Pso vs Kingery-Bulmash anchors | … |
 
-### Performance (Windows box, UE 5.7 / DX12, SimBlank, frame cap off — fill in CPU/GPU model)
+### Performance (Ryzen 7 3700X / GTX 1660 6 GB, Windows 11, UE 5.7 / DX12, SimBlank, frame cap off)
 | Scenario | CPU | GPU |
 |---|---|---|
 | Max objects at ≥ 60 FPS (1 explosion) | > 1000 (≈ 66 FPS at 1000) | > 1000 (≈ 66 FPS at 1000) |
